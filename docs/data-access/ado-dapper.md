@@ -79,6 +79,19 @@ public class MyRepository : RepositoryBase<MyEntity, MyDto>
 }
 
 
+## Logging
+
+Repositories and `UnitOfWork` log the connection lifecycle through `ILogger`. Connection lines carry a `DbConnectionId`, so repository lines can be matched with Unit of Work lines.
+
+| Source | Event | Level |
+|---|---|---|
+| Repository | `ConnectionOpened` (1000), `ConnectionClosed` (1001) | Debug |
+| Repository | `ConnectionHandoff` (1002): uses the connection it was given | Trace |
+| `UnitOfWork` | `TransactionBegun` (1100), `TransactionCommitted` (1101), `TransactionRolledBack` (1102) | Debug |
+| `UnitOfWork` | `RollbackFailed` (1103), `DisposedWhileActive` (1104), `ReleaseFailed` (1105) | Warning |
+
+`UnitOfWork` logs when an `ILogger<UnitOfWork>` is available, which `AddDbUnitOfWork()` picks up from the container.
+
 ## Connection Factories
 
 Connection factories are responsible for creating `DbConnection` instances. We provide specialized implementations for different database providers.

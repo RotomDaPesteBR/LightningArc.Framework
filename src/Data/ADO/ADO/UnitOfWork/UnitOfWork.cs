@@ -1,7 +1,10 @@
 using System.Data;
 using System.Data.Common;
+using System.Runtime.CompilerServices;
 using LightningArc.Data.Abstractions.UnitOfWork;
 using LightningArc.Data.ADO.Factories;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LightningArc.Data.ADO.UnitOfWork;
 
@@ -18,8 +21,25 @@ namespace LightningArc.Data.ADO.UnitOfWork;
 /// <param name="connectionFactory">The factory responsible for providing database connections.</param>
 public sealed class UnitOfWork(IConnectionFactory connectionFactory) : IDbUnitOfWork
 {
+    private static readonly EventId TransactionBegunEvent = new(1100, "TransactionBegun");
+    private static readonly EventId TransactionCommittedEvent = new(1101, "TransactionCommitted");
+    private static readonly EventId TransactionRolledBackEvent = new(1102, "TransactionRolledBack");
+    private static readonly EventId RollbackFailedEvent = new(1103, "RollbackFailed");
+    private static readonly EventId DisposedWhileActiveEvent = new(1104, "DisposedWhileActive");
+    private static readonly EventId ReleaseFailedEvent = new(1105, "ReleaseFailed");
+
+    private readonly ILogger<UnitOfWork> _logger = NullLogger<UnitOfWork>.Instance;
     private DbConnection? _connection;
     private DbTransaction? _transaction;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="UnitOfWork"/> class that logs its transaction
+    /// lifecycle and the failures it suppresses.
+    /// </summary>
+    /// <param name="connectionFactory">The factory responsible for providing database connections.</param>
+    /// <param name="logger">The logger instance. A <see langword="null"/> value disables logging.</param>
+    public UnitOfWork(IConnectionFactory connectionFactory, ILogger<UnitOfWork> logger)
+        : this(connectionFactory) => _logger = logger ?? NullLogger<UnitOfWork>.Instance;
 
     /// <inheritdoc />
     public UnitOfWorkState State { get; private set; } = UnitOfWorkState.NotStarted;
@@ -58,6 +78,8 @@ public sealed class UnitOfWork(IConnectionFactory connectionFactory) : IDbUnitOf
             ReleaseResources();
             throw;
         }
+
+        LogBegun();
     }
 
     /// <inheritdoc />
@@ -92,12 +114,15 @@ public sealed class UnitOfWork(IConnectionFactory connectionFactory) : IDbUnitOf
             await ReleaseResourcesAsync().ConfigureAwait(false);
             throw;
         }
+
+        LogBegun();
     }
 
     /// <inheritdoc />
     public void Commit()
     {
         EnsureActive();
+        int connectionId = RuntimeHelpers.GetHashCode(_connection!);
 
         try
         {
@@ -113,12 +138,15 @@ public sealed class UnitOfWork(IConnectionFactory connectionFactory) : IDbUnitOf
         {
             ReleaseResources();
         }
+
+        LogCommitted(connectionId);
     }
 
     /// <inheritdoc />
     public async Task CommitAsync(CancellationToken cancellationToken = default)
     {
         EnsureActive();
+        int connectionId = RuntimeHelpers.GetHashCode(_connection!);
 
         try
         {
@@ -138,6 +166,8 @@ public sealed class UnitOfWork(IConnectionFactory connectionFactory) : IDbUnitOf
         {
             await ReleaseResourcesAsync().ConfigureAwait(false);
         }
+
+        LogCommitted(connectionId);
     }
 
     /// <inheritdoc />
@@ -148,20 +178,28 @@ public sealed class UnitOfWork(IConnectionFactory connectionFactory) : IDbUnitOf
             return;
         }
 
+        int connectionId = RuntimeHelpers.GetHashCode(_connection!);
+
         try
         {
             _transaction!.Rollback();
             State = UnitOfWorkState.RolledBack;
         }
-        catch (Exception)
+        catch (Exception exception)
         {
-            // Suppress or log rollback exceptions (e.g., connection lost) to ensure resources are released.
+            // Suppress rollback exceptions (e.g., connection lost) to ensure resources are released.
             // The outcome could not be confirmed, so the state is Failed.
             State = UnitOfWorkState.Failed;
+            LogRollbackFailed(exception, connectionId);
         }
         finally
         {
             ReleaseResources();
+        }
+
+        if (State == UnitOfWorkState.RolledBack)
+        {
+            LogRolledBack(connectionId);
         }
     }
 
@@ -172,6 +210,8 @@ public sealed class UnitOfWork(IConnectionFactory connectionFactory) : IDbUnitOf
         {
             return;
         }
+
+        int connectionId = RuntimeHelpers.GetHashCode(_connection!);
 
         try
         {
@@ -185,15 +225,21 @@ public sealed class UnitOfWork(IConnectionFactory connectionFactory) : IDbUnitOf
 #endif
             State = UnitOfWorkState.RolledBack;
         }
-        catch (Exception)
+        catch (Exception exception)
         {
-            // Suppress or log rollback exceptions to ensure resources are released smoothly.
+            // Suppress rollback exceptions to ensure resources are released smoothly.
             // The outcome could not be confirmed, so the state is Failed.
             State = UnitOfWorkState.Failed;
+            LogRollbackFailed(exception, connectionId);
         }
         finally
         {
             await ReleaseResourcesAsync().ConfigureAwait(false);
+        }
+
+        if (State == UnitOfWorkState.RolledBack)
+        {
+            LogRolledBack(connectionId);
         }
     }
 
@@ -206,6 +252,7 @@ public sealed class UnitOfWork(IConnectionFactory connectionFactory) : IDbUnitOf
         }
 
         // Disposing an active transaction without committing it causes an implicit rollback.
+        LogIfDisposedWhileActive();
         ReleaseResources();
         State = UnitOfWorkState.Disposed;
     }
@@ -220,9 +267,75 @@ public sealed class UnitOfWork(IConnectionFactory connectionFactory) : IDbUnitOf
             return;
         }
 
+        LogIfDisposedWhileActive();
         await ReleaseResourcesAsync().ConfigureAwait(false);
         State = UnitOfWorkState.Disposed;
     }
+
+    private void LogBegun()
+    {
+        if (_logger.IsEnabled(LogLevel.Debug))
+        {
+            _logger.LogDebug(
+                TransactionBegunEvent,
+                "Transaction begun. DbConnectionId: {DbConnectionId}",
+                RuntimeHelpers.GetHashCode(_connection!)
+            );
+        }
+    }
+
+    private void LogCommitted(int connectionId)
+    {
+        if (_logger.IsEnabled(LogLevel.Debug))
+        {
+            _logger.LogDebug(
+                TransactionCommittedEvent,
+                "Transaction committed. DbConnectionId: {DbConnectionId}",
+                connectionId
+            );
+        }
+    }
+
+    private void LogRolledBack(int connectionId)
+    {
+        if (_logger.IsEnabled(LogLevel.Debug))
+        {
+            _logger.LogDebug(
+                TransactionRolledBackEvent,
+                "Transaction rolled back. DbConnectionId: {DbConnectionId}",
+                connectionId
+            );
+        }
+    }
+
+    private void LogRollbackFailed(Exception exception, int connectionId) =>
+        _logger.LogWarning(
+            RollbackFailedEvent,
+            exception,
+            "Transaction rollback failed. DbConnectionId: {DbConnectionId}",
+            connectionId
+        );
+
+    private void LogIfDisposedWhileActive()
+    {
+        if (State == UnitOfWorkState.Active)
+        {
+            _logger.LogWarning(
+                DisposedWhileActiveEvent,
+                "Unit of Work disposed while active; the transaction was not committed. DbConnectionId: {DbConnectionId}",
+                RuntimeHelpers.GetHashCode(_connection!)
+            );
+        }
+    }
+
+    private void LogReleaseFailed(Exception exception, string operation, DbConnection? connection) =>
+        _logger.LogWarning(
+            ReleaseFailedEvent,
+            exception,
+            "Failed to {Operation}. DbConnectionId: {DbConnectionId}",
+            operation,
+            RuntimeHelpers.GetHashCode(connection!)
+        );
 
     /// <summary>
     /// Ensures a new transaction can be started from the current state.
@@ -281,9 +394,10 @@ public sealed class UnitOfWork(IConnectionFactory connectionFactory) : IDbUnitOf
         {
             transaction?.Dispose();
         }
-        catch (Exception)
+        catch (Exception exception)
         {
             // Prevent exceptions from bubbling up during disposal phases
+            LogReleaseFailed(exception, "dispose transaction", connection);
         }
 
         try
@@ -298,18 +412,20 @@ public sealed class UnitOfWork(IConnectionFactory connectionFactory) : IDbUnitOf
                 connection.Close();
             }
         }
-        catch (Exception)
+        catch (Exception exception)
         {
             // Prevent exceptions from bubbling up during disposal phases
+            LogReleaseFailed(exception, "close connection", connection);
         }
 
         try
         {
             connection?.Dispose();
         }
-        catch (Exception)
+        catch (Exception exception)
         {
             // Prevent exceptions from bubbling up during disposal phases
+            LogReleaseFailed(exception, "dispose connection", connection);
         }
     }
 
@@ -345,9 +461,10 @@ public sealed class UnitOfWork(IConnectionFactory connectionFactory) : IDbUnitOf
             {
                 await transaction.DisposeAsync().ConfigureAwait(false);
             }
-            catch (Exception)
+            catch (Exception exception)
             {
-                // Prevent exceptions from bubbling up during asynchronous disposal
+                // Prevent exceptions from bubbling up during disposal phases
+                LogReleaseFailed(exception, "dispose transaction", connection);
             }
         }
 
@@ -361,18 +478,20 @@ public sealed class UnitOfWork(IConnectionFactory connectionFactory) : IDbUnitOf
                     await connection.CloseAsync().ConfigureAwait(false);
                 }
             }
-            catch (Exception)
+            catch (Exception exception)
             {
-                // Prevent exceptions from bubbling up during asynchronous disposal
+                // Prevent exceptions from bubbling up during disposal phases
+                LogReleaseFailed(exception, "close connection", connection);
             }
 
             try
             {
                 await connection.DisposeAsync().ConfigureAwait(false);
             }
-            catch (Exception)
+            catch (Exception exception)
             {
-                // Prevent exceptions from bubbling up during asynchronous disposal
+                // Prevent exceptions from bubbling up during disposal phases
+                LogReleaseFailed(exception, "dispose connection", connection);
             }
         }
     }
