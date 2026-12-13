@@ -2,6 +2,7 @@ using System.Data;
 using System.Data.Common;
 using System.Runtime.CompilerServices;
 using LightningArc.Data.Abstractions.Mappers;
+using LightningArc.Data.ADO.Diagnostics;
 using LightningArc.Data.ADO.Factories;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -209,27 +210,23 @@ public abstract class RepositoryBase
         dbConnection.Close();
         dbConnection.Dispose();
 
-        if (Logger.IsEnabled(LogLevel.Debug))
-        {
-            Logger.LogDebug(
-                ConnectionClosedEvent,
-                "Connection closed. DbConnectionId: {DbConnectionId}",
-                RuntimeHelpers.GetHashCode(dbConnection)
-            );
-        }
+        Logger.TryLog(
+            LogLevel.Debug,
+            ConnectionClosedEvent,
+            null,
+            "Connection closed. DbConnectionId: {DbConnectionId}",
+            RuntimeHelpers.GetHashCode(dbConnection)
+        );
     }
 
-    private void LogHandoff(DbConnection dbConnection)
-    {
-        if (Logger.IsEnabled(LogLevel.Trace))
-        {
-            Logger.LogTrace(
-                ConnectionHandoffEvent,
-                "Using the connection provided by the caller. DbConnectionId: {DbConnectionId}",
-                RuntimeHelpers.GetHashCode(dbConnection)
-            );
-        }
-    }
+    private void LogHandoff(DbConnection dbConnection) =>
+        Logger.TryLog(
+            LogLevel.Trace,
+            ConnectionHandoffEvent,
+            null,
+            "Using the connection provided by the caller. DbConnectionId: {DbConnectionId}",
+            RuntimeHelpers.GetHashCode(dbConnection)
+        );
 }
 
 /// <summary>

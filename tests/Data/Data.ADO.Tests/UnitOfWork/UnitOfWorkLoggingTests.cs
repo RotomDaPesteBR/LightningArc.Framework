@@ -3,6 +3,7 @@ using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using LightningArc.Data.Abstractions.UnitOfWork;
 using LightningArc.Data.ADO.Factories;
+using LightningArc.Data.ADO.Repositories;
 using LightningArc.Data.ADO.Tests.Mocks;
 using LightningArc.Data.ADO.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -20,6 +21,7 @@ public class UnitOfWorkLoggingTests
         public bool TransactionDispose { get; set; }
         public bool Close { get; set; }
         public bool ConnectionDispose { get; set; }
+        public int Released { get; set; }
     }
 
     private sealed class FaultyConnection(Faults faults) : DbConnection
@@ -48,6 +50,8 @@ public class UnitOfWorkLoggingTests
 
         protected override void Dispose(bool disposing)
         {
+            if (disposing)
+                faults.Released++;
             if (disposing && faults.ConnectionDispose)
                 throw new InvalidOperationException("dispose connection");
         }
@@ -110,6 +114,67 @@ public class UnitOfWorkLoggingTests
             await uow.RollbackAsync();
         else
             uow.Rollback();
+    }
+
+    private sealed class ThrowingLogger<T> : ILogger<T>
+    {
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        ) => throw new InvalidOperationException("logger");
+    }
+
+    private sealed class Repository(IConnectionFactory factory, ILogger logger)
+        : RepositoryBase(factory, null, logger)
+    {
+        public void Use() => ReleaseConnection(ConnectionFactory!.GetConnection());
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ThrowingLogger_ShouldNotChangeOutcomeOrLeak(bool useAsync)
+    {
+        Faults faults = new();
+        Sut uow = new(new Factory(faults), new ThrowingLogger<Sut>());
+
+        await Begin(uow, useAsync);
+        await Commit(uow, useAsync);
+        await Assert.That(uow.State).IsEqualTo(UnitOfWorkState.Committed);
+
+        faults.Rollback = true;
+        faults.TransactionDispose = true;
+        await Begin(uow, useAsync);
+        await Rollback(uow, useAsync);
+        await Assert.That(uow.State).IsEqualTo(UnitOfWorkState.Failed);
+
+        await Begin(uow, useAsync);
+        if (useAsync)
+            await uow.DisposeAsync();
+        else
+            uow.Dispose();
+
+        await Assert.That(uow.State).IsEqualTo(UnitOfWorkState.Disposed);
+        await Assert.That(faults.Released).IsEqualTo(3);
+    }
+
+    [Test]
+    public async Task ThrowingLogger_ShouldNotFailRepositoryRelease()
+    {
+        Faults faults = new();
+        Repository repo = new(new Factory(faults), new ThrowingLogger<Repository>());
+
+        repo.Use();
+
+        await Assert.That(faults.Released).IsEqualTo(1);
     }
 
     [Test]

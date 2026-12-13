@@ -2,6 +2,7 @@ using System.Data;
 using System.Data.Common;
 using System.Runtime.CompilerServices;
 using LightningArc.Data.Abstractions.UnitOfWork;
+using LightningArc.Data.ADO.Diagnostics;
 using LightningArc.Data.ADO.Factories;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -272,44 +273,36 @@ public sealed class UnitOfWork(IConnectionFactory connectionFactory) : IDbUnitOf
         State = UnitOfWorkState.Disposed;
     }
 
-    private void LogBegun()
-    {
-        if (_logger.IsEnabled(LogLevel.Debug))
-        {
-            _logger.LogDebug(
-                TransactionBegunEvent,
-                "Transaction begun. DbConnectionId: {DbConnectionId}",
-                RuntimeHelpers.GetHashCode(_connection!)
-            );
-        }
-    }
+    private void LogBegun() =>
+        _logger.TryLog(
+            LogLevel.Debug,
+            TransactionBegunEvent,
+            null,
+            "Transaction begun. DbConnectionId: {DbConnectionId}",
+            RuntimeHelpers.GetHashCode(_connection!)
+        );
 
-    private void LogCommitted(int connectionId)
-    {
-        if (_logger.IsEnabled(LogLevel.Debug))
-        {
-            _logger.LogDebug(
-                TransactionCommittedEvent,
-                "Transaction committed. DbConnectionId: {DbConnectionId}",
-                connectionId
-            );
-        }
-    }
+    private void LogCommitted(int connectionId) =>
+        _logger.TryLog(
+            LogLevel.Debug,
+            TransactionCommittedEvent,
+            null,
+            "Transaction committed. DbConnectionId: {DbConnectionId}",
+            connectionId
+        );
 
-    private void LogRolledBack(int connectionId)
-    {
-        if (_logger.IsEnabled(LogLevel.Debug))
-        {
-            _logger.LogDebug(
-                TransactionRolledBackEvent,
-                "Transaction rolled back. DbConnectionId: {DbConnectionId}",
-                connectionId
-            );
-        }
-    }
+    private void LogRolledBack(int connectionId) =>
+        _logger.TryLog(
+            LogLevel.Debug,
+            TransactionRolledBackEvent,
+            null,
+            "Transaction rolled back. DbConnectionId: {DbConnectionId}",
+            connectionId
+        );
 
     private void LogRollbackFailed(Exception exception, int connectionId) =>
-        _logger.LogWarning(
+        _logger.TryLog(
+            LogLevel.Warning,
             RollbackFailedEvent,
             exception,
             "Transaction rollback failed. DbConnectionId: {DbConnectionId}",
@@ -320,8 +313,10 @@ public sealed class UnitOfWork(IConnectionFactory connectionFactory) : IDbUnitOf
     {
         if (State == UnitOfWorkState.Active)
         {
-            _logger.LogWarning(
+            _logger.TryLog(
+                LogLevel.Warning,
                 DisposedWhileActiveEvent,
+                null,
                 "Unit of Work disposed while active; the transaction was not committed. DbConnectionId: {DbConnectionId}",
                 RuntimeHelpers.GetHashCode(_connection!)
             );
@@ -329,7 +324,8 @@ public sealed class UnitOfWork(IConnectionFactory connectionFactory) : IDbUnitOf
     }
 
     private void LogReleaseFailed(Exception exception, string operation, DbConnection? connection) =>
-        _logger.LogWarning(
+        _logger.TryLog(
+            LogLevel.Warning,
             ReleaseFailedEvent,
             exception,
             "Failed to {Operation}. DbConnectionId: {DbConnectionId}",
