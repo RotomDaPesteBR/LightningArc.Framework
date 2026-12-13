@@ -19,10 +19,10 @@ namespace LightningArc.Analyzers.CodeFixes;
 /// <c>Add</c> calls inside it, and one <c>Error.Aggregate(list)</c> assignment after
 /// the loop. Offered only when the accumulator is an <c>Error?</c> local that starts
 /// out null, is declared outside the loop (but not outside an enclosing loop, lambda
-/// or local function) and every other reference to it sits after the loop, outside
-/// the <c>catch</c>/<c>finally</c> blocks of any <c>try</c> around the loop, in a member
-/// without <c>goto</c>; otherwise no fix is offered. Fix-All is deliberately disabled:
-/// each loop rewrite needs its own review.
+/// or local function, nor outside a <c>try</c> around the loop), is not captured by a
+/// lambda or local function, and every other reference to it sits after the loop, in a
+/// member without <c>goto</c>; otherwise no fix is offered. Fix-All is deliberately
+/// disabled: each loop rewrite needs its own review.
 /// </summary>
 [ExportCodeFixProvider(
     LanguageNames.CSharp,
@@ -150,6 +150,7 @@ public class ErrorAccumulationInLoopCodeFixProvider : CodeFixProvider
             loop.DescendantNodesAndSelf().Contains(declarator)
             || declarator.SpanStart >= loop.SpanStart
             || MayRunRepeatedly(loop, declarator)
+            || OutlivesTry(loop, declarator)
         )
         {
             return null;
@@ -193,6 +194,12 @@ public class ErrorAccumulationInLoopCodeFixProvider : CodeFixProvider
                 continue;
             }
 
+            // A local function or lambda can run during the loop wherever it is written.
+            if (IsCapture(reference, declarator))
+            {
+                return null;
+            }
+
             // A `acc += x;` inside the loop being rewritten becomes `list.Add(x);`.
             if (
                 reference.Parent is AssignmentExpressionSyntax assignment
@@ -230,9 +237,8 @@ public class ErrorAccumulationInLoopCodeFixProvider : CodeFixProvider
             }
 
             // Reads are only safe after the loop; anything before or inside it
-            // observes the intermediate value the rewrite removes, and so does a
-            // handler that runs when the loop throws.
-            if (reference.SpanStart < loop.Span.End || RunsIfLoopThrows(reference, loop))
+            // observes the intermediate value the rewrite removes.
+            if (reference.SpanStart < loop.Span.End)
             {
                 return null;
             }
@@ -243,6 +249,10 @@ public class ErrorAccumulationInLoopCodeFixProvider : CodeFixProvider
             return null;
         }
 
+        INamedTypeSymbol? errorSymbol = semanticModel.Compilation.GetTypeByMetadataName(
+            "LightningArc.Results.Error"
+        );
+
         // Only `Error? acc;` / `= null` / `= default` can be overwritten by the
         // aggregate: any other initial value would be lost, and a non-nullable or
         // derived type cannot receive the `Error?` that `Error.Aggregate` returns.
@@ -251,8 +261,8 @@ public class ErrorAccumulationInLoopCodeFixProvider : CodeFixProvider
             {
                 Type: NullableTypeSyntax { ElementType: TypeSyntax errorType },
             }
-            || local.Type.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)
-                != "LightningArc.Results.Error?"
+            || !SymbolEqualityComparer.Default.Equals(local.Type, errorSymbol)
+            || local.NullableAnnotation != NullableAnnotation.Annotated
             || !StartsAsNull(declarator)
             || !TryResolveList(semanticModel, loop.SpanStart, out bool needsListUsing)
         )
@@ -298,16 +308,29 @@ public class ErrorAccumulationInLoopCodeFixProvider : CodeFixProvider
                 }
             );
 
-    // Whether `node` sits in a `catch` or `finally` of a `try` around the loop, where
-    // a throw mid-loop would leave the accumulator without the errors collected so far.
-    private static bool RunsIfLoopThrows(SyntaxNode node, StatementSyntax loop) =>
-        node.Ancestors()
-            .Any(a =>
-                a is CatchClauseSyntax or FinallyClauseSyntax
-                && !a.Span.Contains(loop.Span)
-                && a.Parent!.Span.Contains(loop.Span)
-            );
+    // If the loop throws, the original keeps the errors collected so far but the
+    // rewrite has not assigned them yet. A `catch` or `finally` can let code see
+    // that, unless the accumulator does not survive the `try`.
+    private static bool OutlivesTry(
+        StatementSyntax loop,
+        VariableDeclaratorSyntax declarator
+    ) =>
+        loop.Ancestors()
+            .OfType<TryStatementSyntax>()
+            .Any(t => !t.Span.Contains(declarator.Span));
 
+    // Whether `reference` is inside a local function or lambda that captures the
+    // accumulator instead of declaring it.
+    private static bool IsCapture(
+        SyntaxNode reference,
+        VariableDeclaratorSyntax declarator
+    ) =>
+        reference
+            .Ancestors()
+            .Any(a =>
+                a is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax
+                && !a.Span.Contains(declarator.Span)
+            );
     private static bool StartsAsNull(VariableDeclaratorSyntax declarator) =>
         declarator.Initializer?.Value
             is null

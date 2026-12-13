@@ -501,12 +501,11 @@ public class ErrorAccumulationInLoopTests
         );
 
     [Test]
-    [Arguments("")]
+    [Arguments(" = null")]
     [Arguments(" = default")]
     [Arguments(" = default(Error)")]
     public async Task Fix_Offered_For_Empty_Initializer(string initializer)
     {
-        // Without an initializer the accumulator is only assigned by the loop's `+=`.
         IReadOnlyList<string> keys = await GetOfferedKeysAsync(
             $$"""
             Error? errors{{initializer}};
@@ -647,13 +646,71 @@ public class ErrorAccumulationInLoopTests
     {
         IReadOnlyList<string> keys = await GetOfferedKeysAsync(
             """
+            try
+            {
+                Error? errors = null;
+                foreach (var e in es) { errors += e; }
+                System.Console.WriteLine(errors);
+            }
+            catch { }
+            """
+        );
+
+        await Assert.That(keys.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("catch { }")]
+    [Arguments("catch (System.Exception) { }")]
+    [Arguments("finally { }")]
+    public async Task Fix_Not_Offered_When_Accumulator_Outlives_A_Try_Around_The_Loop(
+        string handler
+    ) =>
+        await AssertNotOfferedAsync(
+            $$"""
             Error? errors = null;
             try
             {
                 foreach (var e in es) { errors += e; }
+            }
+            {{handler}}
+            System.Console.WriteLine(errors);
+            """
+        );
+
+    [Test]
+    public async Task Fix_Not_Offered_When_A_Local_Function_Reads_Accumulator_During_Loop() =>
+        await AssertNotOfferedAsync(
+            """
+            Error? errors = null;
+            foreach (var e in es) { errors += e; Log(); }
+            void Log() => System.Console.WriteLine(errors);
+            """
+        );
+
+    [Test]
+    public async Task Fix_Not_Offered_When_A_Lambda_Refers_To_Accumulator() =>
+        await AssertNotOfferedAsync(
+            """
+            Error? errors = null;
+            System.Action log = null!;
+            foreach (var e in es) { errors += e; log?.Invoke(); }
+            log = () => System.Console.WriteLine(errors);
+            """
+        );
+
+    [Test]
+    public async Task Fix_Offered_When_Declaring_Local_Function_Reads_Accumulator()
+    {
+        IReadOnlyList<string> keys = await GetOfferedKeysAsync(
+            """
+            void Collect()
+            {
+                Error? errors = null;
+                foreach (var e in es) { errors += e; }
                 System.Console.WriteLine(errors);
             }
-            finally { }
+            Collect();
             """
         );
 

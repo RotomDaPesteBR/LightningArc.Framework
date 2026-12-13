@@ -53,7 +53,8 @@ No fix is offered unless all of these hold:
 - It is declared before the loop, and no enclosing loop, lambda or local function sits between the declaration and the loop (the rewrite would overwrite the errors of the previous run).
 - Every other reference to it sits after the loop. Reads before or inside the loop, or a second write such as another loop's `+=`, decline the fix.
 - Each `+=` is a standalone statement in the loop's own flow (not deferred inside a nested lambda or local function).
-- No `catch` (including its `when` filter) or `finally` of a `try` around the loop refers to the accumulator: if the loop threw, it would see `null` instead of the errors collected so far.
+- Every `try` around the loop also contains the declaration. If the loop threw inside a `try` with a `catch` or `finally`, code using an accumulator declared outside it would see `null` instead of the errors collected so far.
+- No lambda or local function captures the accumulator, since it could run during the loop.
 - The enclosing method, constructor or local function contains no `goto`, which could run the loop again.
 - The loop sits directly in a block.
 - `List<T>` can be named at the loop: no other generic `List` type is visible, and `System.Collections.Generic` is not imported only in an unrelated namespace block.
