@@ -41,7 +41,7 @@ if (result.IsFailure)
     return result.Error;
 ```
 
-The local is named `result`, or `result2`, `result3`… when the name is taken.
+The local is named `result`, or `result2`, `result3`… when the name is taken. Inside an outer `if (other.IsFailure)` block, the inserted `return result.Error;` may be reported by [LARC005](LARC005.md), which has its own fix.
 
 **Discard the return value** inserts an explicit discard: `await SaveUserAsync(user);` becomes `_ = await SaveUserAsync(user);`.
 

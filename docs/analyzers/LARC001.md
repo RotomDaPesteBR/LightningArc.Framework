@@ -32,7 +32,7 @@ if (result.TryGetValue(out var user))
 
 Two actions, offered only when the result compiles. Neither is offered for expression-bodied members.
 
-**Return the error early** (listed first) inserts `if (result.IsFailure) return result.Error;` before the first statement of the block that itself always reads `.Value` unguarded on that receiver, so declarations keep their scope and Fix All adds a single guard. Reads in nested blocks, lambdas, queries or conditional branches never decide where the guard goes. Offered when:
+**Return the error early** (listed first) inserts `if (result.IsFailure) return result.Error;` before the first statement of the block that itself always reads `.Value` unguarded on that receiver, so declarations keep their scope and Fix All adds a single guard. Reads in nested blocks, lambdas, queries or conditional branches never decide where the guard goes. Inside an outer `if (other.IsFailure)` block, the inserted `return x.Error;` may be reported by [LARC005](LARC005.md), which has its own fix. Offered when:
 
 - the receiver is a local or parameter (not a call, property or field);
 - the enclosing method, local function or lambda returns exactly `Result`, `Result<T>` or `Error` (or is `async` and returns `Task<T>`/`ValueTask<T>` of one of those; types derived from them, such as `AggregateError`, do not qualify) and is not an iterator; `Result<Error>` and `ref` returns do not qualify;
