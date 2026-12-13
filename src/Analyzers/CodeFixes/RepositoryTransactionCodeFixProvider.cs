@@ -5,11 +5,8 @@ using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Formatting;
 using Microsoft.CodeAnalysis.Text;
-using static Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
 
 namespace LightningArc.Analyzers.CodeFixes;
 
@@ -69,33 +66,6 @@ public class RepositoryTransactionCodeFixProvider : CodeFixProvider
                 equivalenceKey: nameof(RepositoryTransactionCodeFixProvider)
             ),
             context.Diagnostics[0]
-        );
-    }
-
-    /// <summary>
-    /// Appends <c>&lt;parameter name&gt;: Transaction</c> to <paramref name="invocation"/>.
-    /// </summary>
-    /// <param name="invocation">The call to change.</param>
-    /// <param name="parameter">The transaction parameter of the called method.</param>
-    internal static InvocationExpressionSyntax AddTransactionArgument(
-        InvocationExpressionSyntax invocation,
-        IParameterSymbol parameter
-    )
-    {
-        string name =
-            SyntaxFacts.GetKeywordKind(parameter.Name) == SyntaxKind.None
-                ? parameter.Name
-                : "@" + parameter.Name;
-
-        // Appended as a named argument — safe regardless of the target method's actual
-        // parameter order, since named arguments don't need to match positional order.
-        ArgumentSyntax transactionArgument = Argument(IdentifierName("Transaction"))
-            .WithNameColon(NameColon(IdentifierName(name)));
-
-        return invocation.WithArgumentList(
-            invocation
-                .ArgumentList.AddArguments(transactionArgument)
-                .WithAdditionalAnnotations(Formatter.Annotation)
         );
     }
 }

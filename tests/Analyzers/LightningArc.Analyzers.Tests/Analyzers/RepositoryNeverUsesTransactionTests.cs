@@ -273,4 +273,167 @@ public class RepositoryNeverUsesTransactionTests
 
         await Assert.That(keys).IsEmpty();
     }
+
+    // A second stub without a transaction parameter, a factory import and a minimal connection
+    // that can be created with "new".
+    private static string ForeignFixture(string members) =>
+        $$"""
+            {{FixUsings}}
+            using LightningArc.Data.ADO.Factories;
+
+            {{Stub}}
+
+            public static class NoTransactionStubs
+            {
+                public static Task ExecuteAsync(this IDbConnection connection, string sql) => Task.CompletedTask;
+            }
+
+            #nullable disable
+            public class FakeConnection : IDbConnection
+            {
+                public string ConnectionString { get; set; }
+                public int ConnectionTimeout => 0;
+                public string Database => "";
+                public ConnectionState State => ConnectionState.Open;
+                public IDbTransaction BeginTransaction() => null;
+                public IDbTransaction BeginTransaction(IsolationLevel il) => null;
+                public void ChangeDatabase(string databaseName) {}
+                public void Close() {}
+                public IDbCommand CreateCommand() => null;
+                public void Open() {}
+                public void Dispose() {}
+            }
+            #nullable enable
+
+            {{members}}
+            """;
+
+    private static string ForeignRepository(string declaredName, string members) =>
+        Repository(
+            declaredName,
+            $$"""
+            protected readonly IConnectionFactory _other = null!;
+                protected readonly IDbConnection _shared = new FakeConnection();
+
+                {{members}}
+            """
+        );
+
+    [Test]
+    [Arguments("var other = GetConnection(_other);")]
+    [Arguments("using var other = new FakeConnection();")]
+    public async Task Fix_Skips_Calls_On_A_Foreign_Connection(string declaration)
+    {
+        string source = $$"""
+            public async Task Load(IDbConnection conn)
+                {
+                    {{declaration}}
+                    await other.QueryAsync("SELECT 1");
+                    await conn.QueryAsync("SELECT 2");
+                }
+            """;
+
+        await VerifyFixAsync(
+            ForeignFixture(ForeignRepository("[|MyRepository|]", source)),
+            ForeignFixture(
+                ForeignRepository(
+                    "MyRepository",
+                    source.Replace("\"SELECT 2\"", "\"SELECT 2\", transaction: Transaction")
+                )
+            )
+        );
+    }
+
+    [Test]
+    public async Task Fix_Skips_Calls_Without_A_Transaction_Parameter()
+    {
+        const string source = """
+            public async Task Load(IDbConnection conn)
+                {
+                    await conn.ExecuteAsync("DELETE");
+                    await conn.QueryAsync("SELECT 2");
+                }
+            """;
+
+        await VerifyFixAsync(
+            ForeignFixture(ForeignRepository("[|MyRepository|]", source)),
+            ForeignFixture(
+                ForeignRepository(
+                    "MyRepository",
+                    source.Replace("\"SELECT 2\"", "\"SELECT 2\", transaction: Transaction")
+                )
+            )
+        );
+    }
+
+    [Test]
+    [Arguments("""var c = GetConnection(_other); c.QueryAsync("x");""")]
+    [Arguments("""var c = await GetConnectionAsync(_other).ConfigureAwait(false); await c.QueryAsync("x");""")]
+    [Arguments("""new FakeConnection().QueryAsync("x");""")]
+    [Arguments("""IDbConnection c = new FakeConnection(); c.QueryAsync("x");""")]
+    [Arguments("""_other.GetConnection().QueryAsync("x");""")]
+    [Arguments("""_shared.QueryAsync("x");""")]
+    [Arguments("""this._shared?.QueryAsync("x");""")]
+    [Arguments("""var c = conn; c = GetConnection(_other); c.QueryAsync("x");""")]
+    [Arguments("""var a = GetConnection(_other); var b = a; b.QueryAsync("x");""")]
+    [Arguments("""IDbConnection? c = null; c ??= new FakeConnection(); c.QueryAsync("x");""")]
+    [Arguments("""var (c, n) = (new FakeConnection(), 1); c.QueryAsync("x");""")]
+    [Arguments("""var c = n > 0 ? conn : new FakeConnection(); c.QueryAsync("x");""")]
+    [Arguments("""DbStubs.QueryAsync(_shared, "x");""")]
+    [Arguments("""DbStubs.QueryAsync(sql: "x", connection: GetConnection(_other));""")]
+    public async Task Foreign_Connection_Should_Not_Offer_A_Fix(string body)
+    {
+        var keys = await GetOfferedKeysAsync(
+            ForeignFixture(
+                ForeignRepository(
+                    "MyRepository",
+                    $$"""public async Task Load(IDbConnection conn, int n) { {{body}} }"""
+                )
+            )
+        );
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("""conn.QueryAsync("x");""")]
+    [Arguments("""DbConnection!.QueryAsync("x");""")]
+    [Arguments("""this.DbConnection!.QueryAsync("x");""")]
+    [Arguments("""var c = GetConnection(); c.QueryAsync("x");""")]
+    [Arguments("""var c = GetConnection(customFactory: null); c.QueryAsync("x");""")]
+    [Arguments("""var c = await GetConnectionAsync(default(CancellationToken)); await c.QueryAsync("x");""")]
+    [Arguments("""var c = conn; c = GetConnection(); c.QueryAsync("x");""")]
+    [Arguments("""DbStubs.QueryAsync(conn, "x");""")]
+    public async Task Eligible_Connection_Should_Offer_A_Fix(string body)
+    {
+        var keys = await GetOfferedKeysAsync(
+            "using System.Threading;\n"
+                + ForeignFixture(
+                    ForeignRepository(
+                        "MyRepository",
+                        $$"""public async Task Load(IDbConnection conn) { {{body}} }"""
+                    )
+                )
+        );
+
+        await Assert.That(keys).IsEquivalentTo(["LARC045.PassTransactionEverywhere"]);
+    }
+
+    [Test]
+    public async Task Inner_Call_That_Cannot_Change_Does_Not_Block_The_Outer_Call()
+    {
+        const string source = """
+            public Task Load(IDbConnection conn) => conn.QueryAsync(_shared.QueryAsync("SELECT 1").Status.ToString());
+            """;
+
+        await VerifyFixAsync(
+            ForeignFixture(ForeignRepository("[|MyRepository|]", source)),
+            ForeignFixture(
+                ForeignRepository(
+                    "MyRepository",
+                    source.Replace(".ToString());", ".ToString(), transaction: Transaction);")
+                )
+            )
+        );
+    }
 }

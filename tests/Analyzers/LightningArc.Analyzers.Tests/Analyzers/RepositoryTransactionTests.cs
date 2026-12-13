@@ -307,4 +307,20 @@ public class RepositoryTransactionTests
 
         await Assert.That(keys).IsEmpty();
     }
+
+    [Test]
+    public async Task Call_On_A_Custom_Factory_Connection_Should_Not_Offer_A_Fix()
+    {
+        var keys = await CodeFixProbe.GetOfferedKeysAsync<
+            RepositoryTransactionAnalyzer,
+            RepositoryTransactionCodeFixProvider
+        >(
+            Repository(
+                TypeMatchedStub,
+                """public async Task DoWork(LightningArc.Data.ADO.Factories.IConnectionFactory other) { var conn = GetConnection(other); await [|conn.QueryAsync("SELECT 1")|]; }"""
+            )
+        );
+
+        await Assert.That(keys).IsEmpty();
+    }
 }

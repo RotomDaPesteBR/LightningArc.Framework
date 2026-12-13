@@ -3,8 +3,10 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Editing;
+using Microsoft.CodeAnalysis.Formatting;
+using static Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
 
 namespace LightningArc.Analyzers.CodeFixes;
 
@@ -29,15 +31,18 @@ internal static class TransactionPassing
         CancellationToken cancellationToken
     )
     {
+        SyntaxNode? root = await document
+            .GetSyntaxRootAsync(cancellationToken)
+            .ConfigureAwait(false);
         SemanticModel? semanticModel = await document
             .GetSemanticModelAsync(cancellationToken)
             .ConfigureAwait(false);
-        if (semanticModel == null)
+        if (root == null || semanticModel == null)
         {
             return null;
         }
 
-        List<(InvocationExpressionSyntax, IParameterSymbol)> eligible = [];
+        List<Candidate> candidates = [];
         foreach (InvocationExpressionSyntax invocation in invocations)
         {
             if (
@@ -45,65 +50,100 @@ internal static class TransactionPassing
                     is IMethodSymbol method
                 && DatabaseOperationRecognizer.FindTransactionParameter(method)
                     is IParameterSymbol parameter
-                && await IsSafeAsync(document, invocation, method, parameter, cancellationToken)
-                    .ConfigureAwait(false)
+                && !ForeignConnection.IsUsedBy(
+                    invocation,
+                    method,
+                    semanticModel,
+                    cancellationToken
+                )
             )
             {
-                eligible.Add((invocation, parameter));
+                candidates.Add(new(invocation, method, parameter));
             }
         }
 
-        if (eligible.Count == 0)
+        if (candidates.Count == 0)
         {
             return null;
         }
 
-        DocumentEditor editor = await DocumentEditor
-            .CreateAsync(document, cancellationToken)
+        (Document changed, List<Candidate> safe) = await ApplyAsync(
+                document,
+                root,
+                candidates,
+                cancellationToken
+            )
             .ConfigureAwait(false);
-        foreach ((InvocationExpressionSyntax invocation, IParameterSymbol parameter) in eligible)
+        if (safe.Count == candidates.Count)
         {
-            // Rewrite the current node, so that a change to a nested call is kept.
-            editor.ReplaceNode(
-                invocation,
-                (current, _) =>
-                    RepositoryTransactionCodeFixProvider.AddTransactionArgument(
-                        (InvocationExpressionSyntax)current,
-                        parameter
-                    )
-            );
+            return changed;
         }
 
-        return editor.GetChangedDocument();
+        if (safe.Count == 0)
+        {
+            return null;
+        }
+
+        // Dropping a call may change how the others bind, so verify the reduced set.
+        (Document reduced, List<Candidate> verified) = await ApplyAsync(
+                document,
+                root,
+                safe,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        return verified.Count == safe.Count ? reduced : null;
     }
 
     /// <summary>
-    /// Determines whether the changed call still compiles, still binds to
-    /// <paramref name="method"/>, and passes the <c>RepositoryBase</c> transaction.
+    /// Appends <c>&lt;parameter name&gt;: Transaction</c> to <paramref name="invocation"/>.
     /// </summary>
-    private static async Task<bool> IsSafeAsync(
-        Document document,
+    /// <param name="invocation">The call to change.</param>
+    /// <param name="parameter">The transaction parameter of the called method.</param>
+    internal static InvocationExpressionSyntax AddTransactionArgument(
         InvocationExpressionSyntax invocation,
-        IMethodSymbol method,
-        IParameterSymbol parameter,
+        IParameterSymbol parameter
+    )
+    {
+        string name =
+            SyntaxFacts.GetKeywordKind(parameter.Name) == SyntaxKind.None
+                ? parameter.Name
+                : "@" + parameter.Name;
+
+        // Appended as a named argument — safe regardless of the target method's actual
+        // parameter order, since named arguments don't need to match positional order.
+        ArgumentSyntax transactionArgument = Argument(IdentifierName("Transaction"))
+            .WithNameColon(NameColon(IdentifierName(name)));
+
+        return invocation.WithArgumentList(
+            invocation
+                .ArgumentList.AddArguments(transactionArgument)
+                .WithAdditionalAnnotations(Formatter.Annotation)
+        );
+    }
+
+    /// <summary>
+    /// Changes all of <paramref name="candidates"/> in one copy of the document, and returns it
+    /// with the candidates whose changed call still compiles, still binds to the same method,
+    /// and passes the <c>RepositoryBase</c> transaction.
+    /// </summary>
+    private static async Task<(Document, List<Candidate>)> ApplyAsync(
+        Document document,
+        SyntaxNode root,
+        List<Candidate> candidates,
         CancellationToken cancellationToken
     )
     {
-        SyntaxNode? root = await document
-            .GetSyntaxRootAsync(cancellationToken)
-            .ConfigureAwait(false);
-        if (root == null)
-        {
-            return false;
-        }
-
-        SyntaxAnnotation annotation = new();
+        Dictionary<SyntaxNode, Candidate> byNode = candidates.ToDictionary(c =>
+            (SyntaxNode)c.Invocation
+        );
         Document newDocument = document.WithSyntaxRoot(
-            root.ReplaceNode(
-                invocation,
-                RepositoryTransactionCodeFixProvider
-                    .AddTransactionArgument(invocation, parameter)
-                    .WithAdditionalAnnotations(annotation)
+            root.ReplaceNodes(
+                candidates.Select(c => c.Invocation),
+                // Rewrite the rewritten node, so that a change to a nested call is kept.
+                (original, rewritten) =>
+                    AddTransactionArgument(rewritten, byNode[original].Parameter)
+                        .WithAdditionalAnnotations(byNode[original].Annotation)
             )
         );
 
@@ -113,17 +153,47 @@ internal static class TransactionPassing
         SemanticModel? semanticModel = await newDocument
             .GetSemanticModelAsync(cancellationToken)
             .ConfigureAwait(false);
-        InvocationExpressionSyntax? changed = newRoot
-            ?.GetAnnotatedNodes(annotation)
-            .OfType<InvocationExpressionSyntax>()
-            .FirstOrDefault();
-        if (changed == null || semanticModel == null)
+        if (newRoot == null || semanticModel == null)
         {
-            return false;
+            return (document, []);
         }
 
+        List<(Candidate Candidate, InvocationExpressionSyntax Call)> calls = candidates
+            .Select(c =>
+                (c, newRoot.GetAnnotatedNodes(c.Annotation).OfType<InvocationExpressionSyntax>().First())
+            )
+            .ToList();
+
+        List<Candidate> safe = calls
+            .Where(pair =>
+                IsSafe(
+                    pair.Call,
+                    pair.Candidate.Method,
+                    // An error inside a nested call belongs to that call, not to this one.
+                    calls
+                        .Where(other => other.Call != pair.Call && pair.Call.Contains(other.Call))
+                        .Select(other => other.Call.Span)
+                        .ToList(),
+                    semanticModel,
+                    cancellationToken
+                )
+            )
+            .Select(pair => pair.Candidate)
+            .ToList();
+
+        return (newDocument, safe);
+    }
+
+    private static bool IsSafe(
+        InvocationExpressionSyntax call,
+        IMethodSymbol method,
+        List<Microsoft.CodeAnalysis.Text.TextSpan> nestedCalls,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken
+    )
+    {
         // A local or member named "Transaction" may shadow the inherited field.
-        ExpressionSyntax argument = changed.ArgumentList.Arguments.Last().Expression;
+        ExpressionSyntax argument = call.ArgumentList.Arguments.Last().Expression;
         if (
             semanticModel.GetSymbolInfo(argument, cancellationToken).Symbol
                 is not IFieldSymbol field
@@ -135,14 +205,35 @@ internal static class TransactionPassing
         }
 
         // Compare by ID: symbols from the two compilations are never equal.
-        return semanticModel.GetSymbolInfo(changed, cancellationToken).Symbol
+        return semanticModel.GetSymbolInfo(call, cancellationToken).Symbol
                 is IMethodSymbol newMethod
             && GetId(newMethod) == GetId(method)
             && semanticModel
-                .GetDiagnostics(changed.Span, cancellationToken)
-                .All(d => d.Severity != DiagnosticSeverity.Error);
+                .GetDiagnostics(call.Span, cancellationToken)
+                .All(d =>
+                    d.Severity != DiagnosticSeverity.Error
+                    || nestedCalls.Any(span => span.Contains(d.Location.SourceSpan))
+                );
     }
 
     private static string? GetId(IMethodSymbol method) =>
         (method.ReducedFrom ?? method).OriginalDefinition.GetDocumentationCommentId();
+
+    /// <summary>
+    /// A call to change, with what was bound for it before the change.
+    /// </summary>
+    private sealed class Candidate(
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol method,
+        IParameterSymbol parameter
+    )
+    {
+        public InvocationExpressionSyntax Invocation { get; } = invocation;
+
+        public IMethodSymbol Method { get; } = method;
+
+        public IParameterSymbol Parameter { get; } = parameter;
+
+        public SyntaxAnnotation Annotation { get; } = new();
+    }
 }

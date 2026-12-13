@@ -27,7 +27,10 @@ The fix is not offered when the result would not compile or would change meaning
 - the parameter type does not accept `DbTransaction?` (for example a provider-specific transaction type);
 - the call is in a context without access to the instance field, such as a `static` method or lambda;
 - a local, parameter or member named `Transaction` hides the `RepositoryBase` field;
-- adding the argument would bind the call to a different overload.
+- adding the argument would bind the call to a different overload;
+- the call runs on a connection that is not the repository's, which would fail at runtime with the repository transaction: one from `GetConnection(factory)` / `GetConnectionAsync(factory, ...)`, from `IConnectionFactory.GetConnection()`, created with `new`, or held in a field or property other than `DbConnection`. For a local, its initializer and every assignment in the method are checked.
+
+A connection received as a parameter is assumed to be the repository's, as is one returned by any other method. Check where those come from before applying the fix.
 
 ## Suppression
 
