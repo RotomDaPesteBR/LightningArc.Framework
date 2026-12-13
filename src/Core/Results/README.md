@@ -93,7 +93,7 @@ var (isSuccess, value, error) = result;
 var (code, message, details) = error;
 ```
 
-The deconstructed `value` is `TValue?` and is not flow-correlated with `isSuccess`. The recommended access is `TryGetValue` / `TryGetError`.
+The deconstructed `value` is `TValue?` and is not flow-correlated with `isSuccess`. For value types (e.g. `Result<int>`) `value` is `default` (e.g. `0`) on failure, with no compiler warning. The recommended access is `TryGetValue` / `TryGetError`.
 
 ### Pattern Matching
 

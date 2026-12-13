@@ -8,9 +8,10 @@ insert_final_newline = true
 trim_trailing_whitespace = true
 end_of_line = crlf
 charset = utf-8
-# ReSharper: keep "Use deconstruction" as an Alt+Enter action, not a suggestion.
+# ReSharper: do not suggest "Use deconstruction".
 # Deconstructing Result<T> yields a nullable value not correlated with isSuccess.
-resharper_use_deconstruction_highlighting = hint
+# For value types (e.g. Result<int>) value is default (e.g. 0) on failure, with no compiler warning.
+resharper_use_deconstruction_highlighting = none
 
 [src/**.{cs,csx,vb,vbx}]
 

@@ -25,7 +25,7 @@ var (isSuccess, value, error) = result; // For Result<T>
 var (isSuccess, error) = result;        // For Result
 var (code, message, details) = error;   // For Error
 ```
-The deconstructed `value` is `TValue?` and is not flow-correlated with `isSuccess`. The recommended access is `TryGetValue` / `TryGetError`.
+The deconstructed `value` is `TValue?` and is not flow-correlated with `isSuccess`. For value types (e.g. `Result<int>`) `value` is `default` (e.g. `0`) on failure, with no compiler warning. The recommended access is `TryGetValue` / `TryGetError`.
 
 ### Error Aggregation
 Combine multiple errors using the `+` operator:

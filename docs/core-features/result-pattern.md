@@ -42,13 +42,13 @@ var (isSuccess, value, error) = result;
 var (code, message, details) = error;
 ```
 
-The deconstructed `value` is `TValue?` and is not flow-correlated with `isSuccess`: checking `isSuccess` does not tell the compiler that `value` is non-null. The recommended access is [`TryGetValue` / `TryGetError`](#23-safe-access-trygetvalue--trygeterror).
+The deconstructed `value` is `TValue?` and is not flow-correlated with `isSuccess`: checking `isSuccess` does not tell the compiler that `value` is non-null. For value types (e.g. `Result<int>`) `value` is `default` (e.g. `0`) on failure, with no compiler warning. The recommended access is [`TryGetValue` / `TryGetError`](#23-safe-access-trygetvalue--trygeterror).
 
-ReSharper may suggest "Use deconstruction" on `Result<T>` usage. To keep it as an Alt+Enter action instead of a suggestion, add this to your `.editorconfig`:
+ReSharper may suggest "Use deconstruction" on `Result<T>` usage. To turn that suggestion off, add this to your `.editorconfig`:
 
 ```ini
 [*]
-resharper_use_deconstruction_highlighting = hint
+resharper_use_deconstruction_highlighting = none
 ```
 
 ### 2.3. Safe Access (TryGetValue / TryGetError)
