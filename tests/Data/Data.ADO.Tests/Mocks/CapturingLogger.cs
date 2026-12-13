@@ -13,7 +13,8 @@ public sealed class CapturingLogger<T> : ILogger<T>
 {
     public List<LogEntry> Entries { get; } = [];
 
-    public IEnumerable<string?> EventNames => Entries.Select(entry => entry.EventId.Name);
+    public IEnumerable<string> EventNames =>
+        Entries.Select(entry => entry.EventId.Name ?? string.Empty);
 
     public IDisposable? BeginScope<TState>(TState state)
         where TState : notnull => null;
