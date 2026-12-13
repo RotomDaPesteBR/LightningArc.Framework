@@ -64,7 +64,8 @@ public class DirectDbConnectionAnalyzer : DiagnosticAnalyzer
                         dbConnection,
                         dbConnectionInterface
                     ),
-                SyntaxKind.ObjectCreationExpression
+                SyntaxKind.ObjectCreationExpression,
+                SyntaxKind.ImplicitObjectCreationExpression
             );
         });
     }
@@ -76,7 +77,8 @@ public class DirectDbConnectionAnalyzer : DiagnosticAnalyzer
         INamedTypeSymbol? dbConnectionInterface
     )
     {
-        ObjectCreationExpressionSyntax objectCreation = (ObjectCreationExpressionSyntax)
+        // Covers both 'new SqlConnection(cs)' and the target-typed 'new(cs)'.
+        BaseObjectCreationExpressionSyntax objectCreation = (BaseObjectCreationExpressionSyntax)
             context.Node;
 
         // 1. Are we inside a RepositoryBase?
