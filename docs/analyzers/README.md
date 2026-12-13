@@ -67,7 +67,7 @@ To use analyzers in an **external** project consuming LightningArc via NuGet, yo
 
 ## Code Fixes
 
-Fifteen rules have automatic code fixes available in supported IDEs (Visual Studio, VS Code with C# Dev Kit):
+Sixteen rules have automatic code fixes available in supported IDEs (Visual Studio, VS Code with C# Dev Kit):
 
 | Rule | Fix Action |
 |---|---|
@@ -85,4 +85,5 @@ Fifteen rules have automatic code fixes available in supported IDEs (Visual Stud
 | LARC008 | Collects into a `List<Error>` and calls `Error.Aggregate(list)` once (no Fix-All) |
 | LARC020 | Wraps the literal as `<VO>.Create("literal")` |
 | LARC043 | Replaces the null argument with the single `GetConnection`-assigned local |
+| LARC044 | Moves the following statements into `try`/`finally` with `ReleaseConnection` (no Fix-All) |
 | LARC060 | Appends `.ToEndpointResult()` to the lambda's returned expression(s) |

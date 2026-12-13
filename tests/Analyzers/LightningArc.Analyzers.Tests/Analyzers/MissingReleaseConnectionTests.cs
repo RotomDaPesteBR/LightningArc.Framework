@@ -1,4 +1,5 @@
 using LightningArc.Analyzers;
+using LightningArc.Analyzers.CodeFixes;
 using LightningArc.Analyzers.Tests.Verifiers;
 using TUnit.Core;
 
@@ -565,5 +566,241 @@ public class MissingReleaseConnectionTests
             """;
 
         await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
+    }
+
+    private const string Key = "LARC044.TryFinally";
+
+    private static string Repository(string members) =>
+        $$"""
+            {{Usings}}
+
+            class MyRepository() : RepositoryBase(null!)
+            {
+                private void Use(DbConnection c) { }
+
+                private void Log() { }
+
+            {{members}}
+            }
+            """;
+
+    private static Task VerifyFixAsync(string members, string fixedMembers) =>
+        CodeFixVerifier<
+            MissingReleaseConnectionAnalyzer,
+            MissingReleaseConnectionCodeFixProvider
+        >.VerifyCodeFixAsync(Repository(members), Repository(fixedMembers), Key);
+
+    private static Task<IReadOnlyList<string>> OfferedKeysAsync(string members) =>
+        CodeFixProbe.GetOfferedKeysAsync<
+            MissingReleaseConnectionAnalyzer,
+            MissingReleaseConnectionCodeFixProvider
+        >(Repository(members));
+
+    private const string Unwrapped = """
+            public void DoWork()
+            {
+                var c = [|GetConnection()|];
+                Use(c);
+                Use(c);
+            }
+        """;
+
+    private const string Wrapped = """
+            public void DoWork()
+            {
+                var c = GetConnection();
+                try
+                {
+                    Use(c);
+                    Use(c);
+                }
+                finally
+                {
+                    ReleaseConnection(c);
+                }
+            }
+        """;
+
+    [Test]
+    public async Task Wrap_Following_Statements() => await VerifyFixAsync(Unwrapped, Wrapped);
+
+    [Test]
+    public async Task Wrap_Preserves_Crlf_Line_Endings() =>
+        await CodeFixVerifier<
+            MissingReleaseConnectionAnalyzer,
+            MissingReleaseConnectionCodeFixProvider
+        >.VerifyCodeFixAsync(
+            Repository(Unwrapped).ReplaceLineEndings("\r\n"),
+            Repository(Wrapped).ReplaceLineEndings("\r\n"),
+            Key
+        );
+
+    [Test]
+    public async Task Wrap_Preserves_Lf_Line_Endings() =>
+        await CodeFixVerifier<
+            MissingReleaseConnectionAnalyzer,
+            MissingReleaseConnectionCodeFixProvider
+        >.VerifyCodeFixAsync(
+            Repository(Unwrapped).ReplaceLineEndings("\n"),
+            Repository(Wrapped).ReplaceLineEndings("\n"),
+            Key
+        );
+
+    [Test]
+    public async Task Wrap_Async() =>
+        await VerifyFixAsync(
+            """
+                public async Task DoWorkAsync()
+                {
+                    var c = await [|GetConnectionAsync()|];
+                    Use(c);
+                }
+            """,
+            """
+                public async Task DoWorkAsync()
+                {
+                    var c = await GetConnectionAsync();
+                    try
+                    {
+                        Use(c);
+                    }
+                    finally
+                    {
+                        ReleaseConnection(c);
+                    }
+                }
+            """
+        );
+
+    [Test]
+    public async Task Append_To_Existing_Finally() =>
+        await VerifyFixAsync(
+            """
+                public void DoWork()
+                {
+                    var c = [|GetConnection()|];
+                    try
+                    {
+                        Use(c);
+                    }
+                    finally
+                    {
+                        Log();
+                    }
+                }
+            """,
+            """
+                public void DoWork()
+                {
+                    var c = GetConnection();
+                    try
+                    {
+                        Use(c);
+                    }
+                    finally
+                    {
+                        Log();
+                        ReleaseConnection(c);
+                    }
+                }
+            """
+        );
+
+    [Test]
+    public async Task Wrap_When_Returning_A_Value_Read_From_The_Connection() =>
+        await VerifyFixAsync(
+            """
+                public string Database()
+                {
+                    var c = [|GetConnection()|];
+                    using var command = c.CreateCommand();
+                    var name = c.Database;
+                    return name;
+                }
+            """,
+            """
+                public string Database()
+                {
+                    var c = GetConnection();
+                    try
+                    {
+                        using var command = c.CreateCommand();
+                        var name = c.Database;
+                        return name;
+                    }
+                    finally
+                    {
+                        ReleaseConnection(c);
+                    }
+                }
+            """
+        );
+
+    [Test]
+    public async Task Not_Offered_When_Directives_Follow_The_Declaration()
+    {
+        IReadOnlyList<string> keys = await OfferedKeysAsync(
+            """
+                public void DoWork()
+                {
+                    var c = [|GetConnection()|];
+            #if DEBUG
+                    Use(c);
+            #endif
+                    Log();
+                }
+            """
+        );
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("var c = [|GetConnection()|];")]
+    [Arguments("using var c = [|GetConnection()|]; Use(c);")]
+    [Arguments("var c = [|GetConnection()|]; System.Action a = () => Use(c);")]
+    [Arguments("var c = [|GetConnection()|]; void Later() => Use(c); Later();")]
+    [Arguments("Use([|GetConnection()|]); Log();")]
+    [Arguments("DbConnection c; c = [|GetConnection()|]; Use(c);")]
+    [Arguments("DbConnection c = [|GetConnection()|], d = null!; Use(c);")]
+    [Arguments("object c = [|GetConnection()|]; Log();")]
+    [Arguments("var c = [|GetConnection()|]; Use(c); ReleaseConnection(c);")]
+    [Arguments("var c = [|new MyRepository().GetConnection()|]; Use(c);")]
+    [Arguments("Later(); var c = [|GetConnection()|]; Use(c); void Later() { }")]
+    [Arguments("goto End; var c = [|GetConnection()|]; Use(c); End: Log();")]
+    [Arguments("var c = [|GetConnection()|]; try { Use(c); } finally { throw new System.Exception(); }")]
+    public async Task Not_Offered(string body)
+    {
+        IReadOnlyList<string> keys = await OfferedKeysAsync(
+            "public void DoWork() { " + body + " }"
+        );
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("DbConnection M() { var c = [|GetConnection()|]; Use(c); return c; }")]
+    [Arguments("DbCommand M() { var c = [|GetConnection()|]; return c.CreateCommand(); }")]
+    [Arguments(
+        "DbCommand M() { var c = [|GetConnection()|]; var x = c.CreateCommand(); return x; }"
+    )]
+    [Arguments("Task M() { var c = [|GetConnection()|]; return c.OpenAsync(); }")]
+    [Arguments("void M() { var c = [|GetConnection()|]; c.OpenAsync(); }")]
+    [Arguments("object M() { var c = [|GetConnection()|]; return new Holder(c); }")]
+    [Arguments("Holder? f; void M() { var c = [|GetConnection()|]; f = new Holder(c); }")]
+    [Arguments("DbConnection? f; void M() { var c = [|GetConnection()|]; f = c; }")]
+    [Arguments(
+        "void M(out DbConnection o) { var c = [|GetConnection()|]; Use(c); o = c; }"
+    )]
+    [Arguments(
+        "System.Collections.Generic.IEnumerable<DbConnection> M() { var c = [|GetConnection()|]; yield return c; }"
+    )]
+    public async Task Not_Offered_When_Connection_Escapes(string member)
+    {
+        IReadOnlyList<string> keys = await OfferedKeysAsync(
+            "class Holder(DbConnection c) { public DbConnection C => c; } " + member
+        );
+
+        await Assert.That(keys).IsEmpty();
     }
 }

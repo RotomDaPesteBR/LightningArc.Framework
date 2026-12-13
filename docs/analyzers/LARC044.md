@@ -1,6 +1,6 @@
 # LARC044 — Missing ReleaseConnection after GetConnection
 
-**Severity:** Warning  **Domain:** Data  **Code fix:** No
+**Severity:** Warning  **Domain:** Data  **Code fix:** Yes
 
 ## What it detects
 
@@ -35,7 +35,33 @@ public User Get(Guid id)
 
 ## Code fix
 
-None is offered deliberately: restructuring an arbitrary method body into try/finally cannot be done safely by a machine (see GAP-11 "deliberately no fix" list).
+**Release the connection in a finally block** (`LARC044.TryFinally`) moves every statement after the acquisition into a `try` and releases the local in its `finally`:
+
+```csharp
+var conn = GetConnection();
+try
+{
+    return conn.QuerySingle<User>(sql);
+}
+finally
+{
+    ReleaseConnection(conn);
+}
+```
+
+When the only following statement is already a `try` with a `finally`, `ReleaseConnection(conn);` is appended to that `finally`. There is no Fix All, because nested wraps overlap.
+
+The fix is offered only when the acquisition initializes the single variable of a non-`using` local declaration inside a block, and at least one statement follows. It is withheld when releasing at the end of the block could change behavior or break the build:
+
+- the connection is acquired through another instance (`other.GetConnection()`), or the local's type is not a `DbConnection`;
+- the local is used in a lambda, anonymous method, local function or query;
+- the connection, or something that may hold it (a command, reader, task, lazy sequence, wrapper object), is returned, yielded or stored outside the following statements;
+- a call returning a `Task` or `ValueTask` that involves the connection is not awaited;
+- the following statements already call `ReleaseConnection` on the local (it would run twice);
+- a local function or label among the following statements is referenced from before them;
+- preprocessor directives follow the declaration, or the existing `finally` never completes.
+
+The escape check is a conservative heuristic, not data-flow analysis. It does not see a connection handed to a method that keeps it (`cache.Add(conn)`, `out` arguments, a task passed to `tasks.Add(...)`), so review the result in those cases. It can also withhold the fix for code that is safe, for example when returning a value typed `object`, an interface or a type parameter.
 
 ## Suppression
 

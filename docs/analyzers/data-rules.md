@@ -46,7 +46,7 @@ Details: [LARC043](LARC043.md)
 
 ## LARC044
 
-**Missing `ReleaseConnection` after `GetConnection`** — Warning — Code fix: no
+**Missing `ReleaseConnection` after `GetConnection`** — Warning — Code fix: yes
 
 A `GetConnection()`/`GetConnectionAsync()` call with no matching `ReleaseConnection(...)` in a `finally` block of the same method. `ReleaseConnection` no-ops when the connection came from an externally-provided `DbConnection` or an active `DbTransaction`, so it is the one correct disposal path in both self-managed and unit-of-work modes — a bare `using` would close a connection the repository does not own.
 
