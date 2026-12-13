@@ -12,6 +12,30 @@ using Microsoft.CodeAnalysis.Testing;
 
 namespace LightningArc.Analyzers.Tests.Verifiers;
 
+/// <summary>
+/// The project assemblies referenced by code-fix test compilations.
+/// </summary>
+internal static class CodeFixReferences
+{
+    /// <summary>
+    /// The assemblies added on top of the .NET reference assemblies.
+    /// </summary>
+    public static IReadOnlySet<System.Reflection.Assembly> Assemblies { get; } =
+        new HashSet<System.Reflection.Assembly>
+        {
+            typeof(Result).Assembly,
+            typeof(Email).Assembly,
+            typeof(RepositoryBase).Assembly,
+            typeof(IMapper).Assembly,
+            typeof(EndpointResult).Assembly,
+            typeof(HttpContext).Assembly,
+            typeof(Microsoft.AspNetCore.Builder.IApplicationBuilder).Assembly,
+            typeof(Microsoft.AspNetCore.Routing.IEndpointRouteBuilder).Assembly,
+            typeof(Microsoft.AspNetCore.Routing.RouteData).Assembly,
+            typeof(Microsoft.AspNetCore.Mvc.ControllerBase).Assembly,
+        };
+}
+
 public static class CodeFixVerifier<TAnalyzer, TCodeFix>
     where TAnalyzer : DiagnosticAnalyzer, new()
     where TCodeFix : CodeFixProvider, new()
@@ -46,6 +70,44 @@ public static class CodeFixVerifier<TAnalyzer, TCodeFix>
         await test.RunAsync(CancellationToken.None);
     }
 
+    /// <summary>
+    /// Verifies the fix produced by the code action with the given equivalence key.
+    /// </summary>
+    public static async Task VerifyCodeFixAsync(
+        string source,
+        string fixedSource,
+        string equivalenceKey
+    )
+    {
+        Test test = new()
+        {
+            TestCode = source,
+            FixedCode = fixedSource,
+            CodeActionEquivalenceKey = equivalenceKey,
+        };
+
+        await test.RunAsync(CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Verifies the fix produced by the code action at the given registration index.
+    /// </summary>
+    public static async Task VerifyCodeFixAsync(
+        string source,
+        string fixedSource,
+        int codeActionIndex
+    )
+    {
+        Test test = new()
+        {
+            TestCode = source,
+            FixedCode = fixedSource,
+            CodeActionIndex = codeActionIndex,
+        };
+
+        await test.RunAsync(CancellationToken.None);
+    }
+
     private class Test : CSharpCodeFixTest<TAnalyzer, TCodeFix, TUnitVerifier>
     {
         public Test()
@@ -53,21 +115,7 @@ public static class CodeFixVerifier<TAnalyzer, TCodeFix>
             ReferenceAssemblies = ReferenceAssemblies.Net.Net100;
 
             // Add references to the actual project assemblies
-            var assemblies = new HashSet<System.Reflection.Assembly>
-            {
-                typeof(Result).Assembly,
-                typeof(Email).Assembly,
-                typeof(RepositoryBase).Assembly,
-                typeof(IMapper).Assembly,
-                typeof(EndpointResult).Assembly,
-                typeof(HttpContext).Assembly,
-                typeof(Microsoft.AspNetCore.Builder.IApplicationBuilder).Assembly,
-                typeof(Microsoft.AspNetCore.Routing.IEndpointRouteBuilder).Assembly,
-                typeof(Microsoft.AspNetCore.Routing.RouteData).Assembly,
-                typeof(Microsoft.AspNetCore.Mvc.ControllerBase).Assembly
-            };
-
-            foreach (var assembly in assemblies)
+            foreach (var assembly in CodeFixReferences.Assemblies)
             {
                 TestState.AdditionalReferences.Add(assembly);
             }

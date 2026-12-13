@@ -30,7 +30,9 @@ if (result.TryGetError(out var err))
 
 ## Code fix
 
-Rewrites the access into a `TryGetError(out var error)` guard.
+Wraps the statement in `if (result.TryGetError(out var error)) { ... }`. The variable is named `error`, or `error2`, `error3`… if that name is taken. Offered for expression statements and local declarations only: not for `return`, expression-bodied members, `using` declarations, a statement before an `else`, or when a variable declared or assigned by the statement is needed afterwards.
+
+Limitations: the wrap skips the whole statement on success, where the original threw. Applying it with Fix All to several statements in the same block can declare the same variable name twice; apply those one at a time.
 
 ## Suppression
 

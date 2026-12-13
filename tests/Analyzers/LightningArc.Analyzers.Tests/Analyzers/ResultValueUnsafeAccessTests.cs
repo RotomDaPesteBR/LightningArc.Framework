@@ -200,8 +200,417 @@ public class ResultValueUnsafeAccessTests
         await CodeFixVerifier<
             ResultValueUnsafeAccessAnalyzer,
             ResultValueUnsafeAccessCodeFixProvider
-        >.VerifyCodeFixAsync(code, fixedCode);
+        >.VerifyCodeFixAsync(
+            code,
+            fixedCode,
+            ResultValueUnsafeAccessCodeFixProvider.TryGetValueKey
+        );
     }
+
+    [Test]
+    public async Task EarlyReturn_Before_Declaration_Keeps_Scope()
+    {
+        await VerifyEarlyReturnAsync(
+            """
+            Result<int> M(Result<int> r)
+            {
+                var x = r.[|Value|];
+                return x + 1;
+            }
+            """,
+            """
+            Result<int> M(Result<int> r)
+            {
+                if (r.IsFailure)
+                    return r.Error;
+                var x = r.Value;
+                return x + 1;
+            }
+            """
+        );
+    }
+
+    [Test]
+    public async Task EarlyReturn_Async_Task_Result()
+    {
+        await VerifyEarlyReturnAsync(
+            """
+            async Task<Result> M(Result<int> r)
+            {
+                await Task.Yield();
+                Use(r.[|Value|]);
+                return Result.Success();
+            }
+            """,
+            """
+            async Task<Result> M(Result<int> r)
+            {
+                await Task.Yield();
+                if (r.IsFailure)
+                    return r.Error;
+                Use(r.Value);
+                return Result.Success();
+            }
+            """
+        );
+    }
+
+    [Test]
+    public async Task EarlyReturn_Not_Offered_In_Void_Method()
+    {
+        var keys = await GetOfferedKeysAsync(
+            """
+            void M(Result<int> r)
+            {
+                Use(r.[|Value|]);
+            }
+            """
+        );
+
+        await Assert
+            .That(string.Join(",", keys))
+            .IsEqualTo(ResultValueUnsafeAccessCodeFixProvider.TryGetValueKey);
+    }
+
+    [Test]
+    public async Task EarlyReturn_Not_Offered_For_Invocation_Receiver()
+    {
+        var keys = await GetOfferedKeysAsync(
+            """
+            Result<int> Get() => Result.Success(1);
+
+            Result<int> M()
+            {
+                var x = Get().[|Value|];
+                return x;
+            }
+            """
+        );
+
+        await Assert
+            .That(keys)
+            .DoesNotContain(ResultValueUnsafeAccessCodeFixProvider.EarlyReturnKey);
+    }
+
+    [Test]
+    public async Task EarlyReturn_Inside_Lambda_Uses_Lambda_Return_Type()
+    {
+        await VerifyEarlyReturnAsync(
+            """
+            void M(Result<int> r)
+            {
+                Func<Result<int>> f = () =>
+                {
+                    var x = r.[|Value|];
+                    return x;
+                };
+            }
+            """,
+            """
+            void M(Result<int> r)
+            {
+                Func<Result<int>> f = () =>
+                {
+                    if (r.IsFailure)
+                        return r.Error;
+                    var x = r.Value;
+                    return x;
+                };
+            }
+            """
+        );
+    }
+
+    [Test]
+    public async Task EarlyReturn_FixAll_Same_Receiver_Inserts_One_Guard()
+    {
+        await VerifyEarlyReturnAsync(
+            """
+            Result<int> M(Result<int> r)
+            {
+                var a = r.[|Value|];
+                var b = r.[|Value|];
+                return a + b;
+            }
+            """,
+            """
+            Result<int> M(Result<int> r)
+            {
+                if (r.IsFailure)
+                    return r.Error;
+                var a = r.Value;
+                var b = r.Value;
+                return a + b;
+            }
+            """
+        );
+    }
+
+    [Test]
+    public async Task EarlyReturn_Fixed_Code_Has_No_LARC002()
+    {
+        string fixedCode = InClass(
+            """
+            Result<int> M(Result<int> r)
+            {
+                if (r.IsFailure)
+                    return r.Error;
+                var x = r.Value;
+                return x + 1;
+            }
+            """
+        );
+
+        await AnalyzerVerifier<ResultErrorUnsafeAccessAnalyzer>.VerifyAnalyzerAsync(fixedCode);
+    }
+
+    [Test]
+    public async Task EarlyReturn_Not_Offered_For_Expression_Bodied_Lambda()
+    {
+        // The nearest function is the lambda, but the only statement belongs to M.
+        var keys = await GetOfferedKeysAsync(
+            """
+            void M(Result<int> r)
+            {
+                Func<Result<int>> f = () => r.[|Value|];
+                Use(f);
+            }
+            """
+        );
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    public async Task EarlyReturn_Not_Offered_When_Receiver_Declared_In_Anchor_Statement()
+    {
+        var keys = await GetOfferedKeysAsync(
+            """
+            void Get(out Result<int> r) => r = Result.Success(1);
+
+            Result<int> M()
+            {
+                while (Check(out var r) && r.[|Value|] > 0)
+                {
+                }
+                return 0;
+            }
+
+            bool Check(out Result<int> r)
+            {
+                r = Result.Success(1);
+                return true;
+            }
+            """
+        );
+
+        await Assert
+            .That(keys)
+            .DoesNotContain(ResultValueUnsafeAccessCodeFixProvider.EarlyReturnKey);
+    }
+
+    [Test]
+    public async Task EarlyReturn_Not_Offered_When_Receiver_Written_Before_Access()
+    {
+        // A guard before the statement would check the value that is about to be replaced.
+        var keys = await GetOfferedKeysAsync(
+            """
+            Result<int> M(Result<int> r)
+            {
+                Use((r = Result.Success(2), r.[|Value|]));
+                return 0;
+            }
+            """
+        );
+
+        await Assert
+            .That(keys)
+            .DoesNotContain(ResultValueUnsafeAccessCodeFixProvider.EarlyReturnKey);
+    }
+
+    [Test]
+    public async Task Wrap_Not_Offered_When_Declared_Local_Used_Later()
+    {
+        var keys = await GetOfferedKeysAsync(
+            """
+            void M(Result<int> r)
+            {
+                var x = r.[|Value|];
+                Use(x);
+            }
+            """
+        );
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    public async Task Wrap_Not_Offered_When_Out_Variable_Used_Later()
+    {
+        var keys = await GetOfferedKeysAsync(
+            """
+            void Split(int value, out int half) => half = value / 2;
+
+            void M(Result<int> r)
+            {
+                Split(r.[|Value|], out var half);
+                Use(half);
+            }
+            """
+        );
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    public async Task Wrap_Not_Offered_When_Assigned_Local_Would_Be_Left_Unassigned()
+    {
+        var keys = await GetOfferedKeysAsync(
+            """
+            void M(Result<int> r)
+            {
+                int x;
+                x = r.[|Value|];
+                Use(x);
+            }
+            """
+        );
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    public async Task Wrap_Not_Offered_For_Using_Declaration()
+    {
+        var keys = await GetOfferedKeysAsync(
+            """
+            void M(Result<MemoryStream> r)
+            {
+                using var stream = r.[|Value|];
+            }
+            """
+        );
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    public async Task Wrap_Not_Offered_Before_Else()
+    {
+        // Wrapping would let the 'else' rebind to the inserted 'if'.
+        var keys = await GetOfferedKeysAsync(
+            """
+            void M(Result<int> r, bool flag)
+            {
+                if (flag)
+                    Use(r.[|Value|]);
+                else
+                    Use(0);
+            }
+            """
+        );
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    public async Task Wrap_Not_Offered_For_Return()
+    {
+        var keys = await GetOfferedKeysAsync(
+            """
+            int M(Result<int> r)
+            {
+                return r.[|Value|];
+            }
+            """
+        );
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    public async Task Wrap_Uses_Unique_Name()
+    {
+        string code = InClass(
+            """
+            void M(Result<int> r, int value)
+            {
+                Use(r.[|Value|]);
+            }
+            """
+        );
+
+        string fixedCode = InClass(
+            """
+            void M(Result<int> r, int value)
+            {
+                if (r.TryGetValue(out var value2))
+                {
+                    Use(value2);
+                }
+            }
+            """
+        );
+
+        await CodeFixVerifier<
+            ResultValueUnsafeAccessAnalyzer,
+            ResultValueUnsafeAccessCodeFixProvider
+        >.VerifyCodeFixAsync(
+            code,
+            fixedCode,
+            ResultValueUnsafeAccessCodeFixProvider.TryGetValueKey
+        );
+    }
+
+    [Test]
+    public async Task Value_In_ExpressionBodied_Member_Offers_No_Statement_Fix()
+    {
+        var keys = await GetOfferedKeysAsync("int M(Result<int> r) => r.[|Value|];");
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    /// <summary>
+    /// Wraps class members in a compilable program with a generic <c>Use</c> sink.
+    /// </summary>
+    private static string InClass(string members) =>
+        $$"""
+            using System;
+            using System.IO;
+            using System.Threading.Tasks;
+            {{Usings}}
+
+            class Program
+            {
+                static void Use<T>(T value) { }
+
+            {{Indent(members)}}
+            }
+            """.ReplaceLineEndings();
+
+    private static string Indent(string text) =>
+        string.Join(
+            "\n",
+            text.ReplaceLineEndings("\n")
+                .Split('\n')
+                .Select(line => line.Length == 0 ? line : "    " + line)
+        );
+
+    private static Task VerifyEarlyReturnAsync(string members, string fixedMembers) =>
+        CodeFixVerifier<
+            ResultValueUnsafeAccessAnalyzer,
+            ResultValueUnsafeAccessCodeFixProvider
+        >.VerifyCodeFixAsync(
+            InClass(members),
+            InClass(fixedMembers),
+            ResultValueUnsafeAccessCodeFixProvider.EarlyReturnKey
+        );
+
+    private static Task<IReadOnlyList<string>> GetOfferedKeysAsync(string members) =>
+        CodeFixProbe.GetOfferedKeysAsync<
+            ResultValueUnsafeAccessAnalyzer,
+            ResultValueUnsafeAccessCodeFixProvider
+        >(InClass(members));
 
     // Minimal harness mirroring AnalyzerVerifier<T>.Test but with
     // CompilerDiagnostics.None, so snippets that are intentionally

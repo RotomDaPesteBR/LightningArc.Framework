@@ -115,9 +115,9 @@ public class ResultErrorUnsafeAccessTests
             {
                 void Main(Result result)
                 {
-                    if (result.TryGetError(out var err))
+                    if (result.TryGetError(out var error))
                     {
-                        var x = err;
+                        var x = error;
                     }
                 }
             }
@@ -126,6 +126,77 @@ public class ResultErrorUnsafeAccessTests
         await CodeFixVerifier<
             ResultErrorUnsafeAccessAnalyzer,
             ResultErrorUnsafeAccessCodeFixProvider
-        >.VerifyCodeFixAsync(code, fixedCode);
+        >.VerifyCodeFixAsync(
+            code,
+            fixedCode,
+            ResultErrorUnsafeAccessCodeFixProvider.TryGetErrorKey
+        );
+    }
+
+    [Test]
+    public async Task Wrap_Not_Offered_For_Return()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                Error M(Result r)
+                {
+                    return r.[|Error|];
+                }
+            }
+            """;
+
+        var keys = await CodeFixProbe.GetOfferedKeysAsync<
+            ResultErrorUnsafeAccessAnalyzer,
+            ResultErrorUnsafeAccessCodeFixProvider
+        >(code);
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    public async Task Wrap_Uses_Unique_Name()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                static void Use(object value) { }
+
+                void M(Result r, int error)
+                {
+                    Use(r.[|Error|]);
+                }
+            }
+            """;
+
+        const string fixedCode = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                static void Use(object value) { }
+
+                void M(Result r, int error)
+                {
+                    if (r.TryGetError(out var error2))
+                    {
+                        Use(error2);
+                    }
+                }
+            }
+            """;
+
+        await CodeFixVerifier<
+            ResultErrorUnsafeAccessAnalyzer,
+            ResultErrorUnsafeAccessCodeFixProvider
+        >.VerifyCodeFixAsync(
+            code,
+            fixedCode,
+            ResultErrorUnsafeAccessCodeFixProvider.TryGetErrorKey
+        );
     }
 }

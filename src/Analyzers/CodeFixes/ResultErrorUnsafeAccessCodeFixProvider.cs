@@ -18,6 +18,9 @@ namespace LightningArc.Analyzers.CodeFixes;
 [Shared]
 public class ResultErrorUnsafeAccessCodeFixProvider : CodeFixProvider
 {
+    /// <summary>Equivalence key of the TryGetError wrap action.</summary>
+    public const string TryGetErrorKey = "LARC002.TryGetError";
+
     private const string _title = "Use TryGetError instead";
 
     public sealed override ImmutableArray<string> FixableDiagnosticIds =>
@@ -31,8 +34,11 @@ public class ResultErrorUnsafeAccessCodeFixProvider : CodeFixProvider
         SyntaxNode? root = await context
             .Document.GetSyntaxRootAsync(context.CancellationToken)
             .ConfigureAwait(false);
+        SemanticModel? model = await context
+            .Document.GetSemanticModelAsync(context.CancellationToken)
+            .ConfigureAwait(false);
 
-        if (root == null)
+        if (root == null || model == null)
         {
             return;
         }
@@ -61,33 +67,35 @@ public class ResultErrorUnsafeAccessCodeFixProvider : CodeFixProvider
             .OfType<StatementSyntax>()
             .FirstOrDefault();
 
-        if (statement == null)
+        if (statement == null || !WrapSafety.CanWrap(statement, model))
         {
             return;
         }
 
+        string name = FixerSyntax.UniqueLocalName(model, statement.SpanStart, "error");
+
         context.RegisterCodeFix(
             CodeAction.Create(
                 title: _title,
-                createChangedDocument: c =>
-                    ApplyFixAsync(context.Document, root, memberAccess, statement, c),
-                equivalenceKey: nameof(ResultErrorUnsafeAccessCodeFixProvider)
+                createChangedDocument: _ =>
+                    Task.FromResult(Wrap(context.Document, root, memberAccess, statement, name)),
+                equivalenceKey: TryGetErrorKey
             ),
             diagnostics: context.Diagnostics
         );
     }
 
-    private static async Task<Document> ApplyFixAsync(
+    private static Document Wrap(
         Document document,
         SyntaxNode root,
         MemberAccessExpressionSyntax memberAccess,
         StatementSyntax statement,
-        CancellationToken _
+        string name
     )
     {
         ExpressionSyntax resultExpression = memberAccess.Expression;
 
-        // Build: result.TryGetError(out var err)
+        // Build: result.TryGetError(out var error)
         InvocationExpressionSyntax tryGetErrorInvocation = InvocationExpression(
                 MemberAccessExpression(
                     SyntaxKind.SimpleMemberAccessExpression,
@@ -101,7 +109,7 @@ public class ResultErrorUnsafeAccessCodeFixProvider : CodeFixProvider
                         Argument(
                                 DeclarationExpression(
                                     IdentifierName("var"),
-                                    SingleVariableDesignation(Identifier("err"))
+                                    SingleVariableDesignation(Identifier(name))
                                 )
                             )
                             .WithRefOrOutKeyword(Token(SyntaxKind.OutKeyword)),
@@ -110,7 +118,8 @@ public class ResultErrorUnsafeAccessCodeFixProvider : CodeFixProvider
             );
 
         // Build the replacement block statement
-        StatementSyntax rewritten = RewriteErrorAccess(statement, memberAccess);
+        ErrorAccessRewriter rewriter = new(memberAccess, name);
+        StatementSyntax rewritten = (StatementSyntax)rewriter.Visit(statement);
 
         IfStatementSyntax ifStatement = IfStatement(
                 tryGetErrorInvocation,
@@ -118,23 +127,11 @@ public class ResultErrorUnsafeAccessCodeFixProvider : CodeFixProvider
             )
             .WithAdditionalAnnotations(Formatter.Annotation);
 
-        SyntaxNode newRoot = root.ReplaceNode(
-            statement,
-            ifStatement.WithAdditionalAnnotations(Formatter.Annotation)
-        );
+        SyntaxNode newRoot = root.ReplaceNode(statement, ifStatement);
         return document.WithSyntaxRoot(newRoot);
     }
 
-    private static StatementSyntax RewriteErrorAccess(
-        StatementSyntax statement,
-        MemberAccessExpressionSyntax errorAccess
-    )
-    {
-        ErrorAccessRewriter rewriter = new(errorAccess);
-        return (StatementSyntax)rewriter.Visit(statement);
-    }
-
-    private class ErrorAccessRewriter(MemberAccessExpressionSyntax errorAccess)
+    private class ErrorAccessRewriter(MemberAccessExpressionSyntax errorAccess, string name)
         : CSharpSyntaxRewriter
     {
         public override SyntaxNode? VisitMemberAccessExpression(
@@ -142,7 +139,7 @@ public class ResultErrorUnsafeAccessCodeFixProvider : CodeFixProvider
         ) =>
             node.Name.Identifier.ValueText == "Error"
             && node.Expression.IsEquivalentTo(errorAccess.Expression)
-                ? IdentifierName("err")
+                ? IdentifierName(name)
                     .WithLeadingTrivia(node.GetLeadingTrivia())
                     .WithTrailingTrivia(node.GetTrailingTrivia())
                 : base.VisitMemberAccessExpression(node);

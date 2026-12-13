@@ -1,6 +1,6 @@
 # LARC001 — Unsafe access to Result.Value
 
-**Severity:** Warning  **Domain:** Result  **Code fix:** Yes: wraps the access in `TryGetValue(out var value)`
+**Severity:** Warning  **Domain:** Result  **Code fix:** Yes: returns the error early, or wraps the access in `TryGetValue(out var value)`
 
 ## What it detects
 
@@ -30,7 +30,22 @@ if (result.TryGetValue(out var user))
 
 ## Code fix
 
-Rewrites the access into a `TryGetValue(out var value)` guard.
+Two actions, offered only when the result compiles. Neither is offered for expression-bodied members.
+
+**Return the error early** (listed first) inserts `if (result.IsFailure) return result.Error;` before the first statement of the block that reads `.Value` unguarded on that receiver, so declarations keep their scope and Fix All adds a single guard. Offered when:
+
+- the receiver is a local or parameter (not a call, property or field);
+- the enclosing method, local function or lambda returns `Result`, `Result<T>` or `Error` (or is `async` and returns `Task<T>`/`ValueTask<T>` of one of those) and is not an iterator;
+- the statement reading `.Value` sits directly in a `{ }` block;
+- the receiver is neither declared nor written between the insertion point and that statement.
+
+**Use TryGetValue instead** wraps the statement in `if (result.TryGetValue(out var value)) { ... }`. The variable is named `value`, or `value2`, `value3`… if that name is taken. Offered for expression statements and local declarations only, and withheld when:
+
+- a variable declared by the statement is used later;
+- a variable assigned by the statement would be left unassigned;
+- the statement is a `using` declaration, or sits before an `else`.
+
+Limitations: the wrap skips the whole statement on failure, where the original threw. Applying the wrap with Fix All to several statements in the same block can declare the same variable name twice; apply those one at a time.
 
 ## Suppression
 

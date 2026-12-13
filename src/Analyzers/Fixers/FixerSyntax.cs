@@ -1,0 +1,99 @@
+using System.Collections.Generic;
+using System.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using static Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
+
+namespace LightningArc.Analyzers.CodeFixes;
+
+/// <summary>
+/// Small syntax helpers shared by the code fix providers.
+/// </summary>
+internal static class FixerSyntax
+{
+    /// <summary>
+    /// Returns <paramref name="baseName"/>, or the first of <c>baseName2</c>, <c>baseName3</c>…
+    /// that is neither visible at <paramref name="position"/> nor declared anywhere in the
+    /// enclosing member.
+    /// </summary>
+    public static string UniqueLocalName(SemanticModel model, int position, string baseName)
+    {
+        HashSet<string> taken = new(model.LookupSymbols(position).Select(s => s.Name));
+
+        SyntaxNode root = model.SyntaxTree.GetRoot();
+        SyntaxNode member = root.FindToken(position)
+            .Parent?.AncestorsAndSelf()
+            .OfType<MemberDeclarationSyntax>()
+            .FirstOrDefault(m => m is not GlobalStatementSyntax)
+            ?? root;
+
+        foreach (SyntaxNode node in member.DescendantNodes())
+        {
+            string? name = node switch
+            {
+                VariableDeclaratorSyntax variable => variable.Identifier.ValueText,
+                SingleVariableDesignationSyntax designation => designation.Identifier.ValueText,
+                ParameterSyntax parameter => parameter.Identifier.ValueText,
+                ForEachStatementSyntax forEach => forEach.Identifier.ValueText,
+                CatchDeclarationSyntax catchDeclaration => catchDeclaration.Identifier.ValueText,
+                LocalFunctionStatementSyntax function => function.Identifier.ValueText,
+                FromClauseSyntax from => from.Identifier.ValueText,
+                LetClauseSyntax let => let.Identifier.ValueText,
+                JoinClauseSyntax join => join.Identifier.ValueText,
+                JoinIntoClauseSyntax joinInto => joinInto.Identifier.ValueText,
+                QueryContinuationSyntax continuation => continuation.Identifier.ValueText,
+                _ => null,
+            };
+
+            if (name != null)
+            {
+                taken.Add(name);
+            }
+        }
+
+        string candidate = baseName;
+        for (int suffix = 2; taken.Contains(candidate); suffix++)
+        {
+            candidate = baseName + suffix;
+        }
+
+        return candidate;
+    }
+
+    /// <summary>
+    /// Wraps <paramref name="e"/> in parentheses unless it is already a primary expression.
+    /// </summary>
+    public static ExpressionSyntax ParenthesizeIfNeeded(ExpressionSyntax e) =>
+        e switch
+        {
+            IdentifierNameSyntax
+            or GenericNameSyntax
+            or InvocationExpressionSyntax
+            or ElementAccessExpressionSyntax
+            or LiteralExpressionSyntax
+            or ParenthesizedExpressionSyntax
+            or ObjectCreationExpressionSyntax
+            or ImplicitObjectCreationExpressionSyntax
+            or ThisExpressionSyntax
+            or BaseExpressionSyntax
+            or TypeOfExpressionSyntax
+            or DefaultExpressionSyntax
+            or PredefinedTypeSyntax => e,
+            MemberAccessExpressionSyntax member
+                when member.IsKind(SyntaxKind.SimpleMemberAccessExpression) => e,
+            _ => ParenthesizedExpression(e.WithoutTrivia()).WithTriviaFrom(e),
+        };
+
+    /// <summary>
+    /// Returns the newline used by the document, taken from its first end-of-line trivia.
+    /// </summary>
+    public static SyntaxTrivia DocumentEndOfLine(SyntaxNode root)
+    {
+        string text = root.DescendantTrivia()
+            .FirstOrDefault(t => t.IsKind(SyntaxKind.EndOfLineTrivia))
+            .ToFullString();
+
+        return text == "\r\n" ? CarriageReturnLineFeed : LineFeed;
+    }
+}
