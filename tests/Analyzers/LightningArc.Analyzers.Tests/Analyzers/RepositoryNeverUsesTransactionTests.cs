@@ -439,4 +439,43 @@ public class RepositoryNeverUsesTransactionTests
             )
         );
     }
+
+    [Test]
+    public async Task Fix_Changes_Only_The_Calls_That_Pass_Verification()
+    {
+        // The inner call would bind another overload. The outer one is only safe while the inner
+        // one changes, so it fails verification in the second round.
+        const string stubs = """
+            public static class DbStubs
+            {
+                public static Task<int> QueryAsync(this IDbConnection c, int id, IDbTransaction? tx = null) => Task.FromResult(id);
+                public static Task<string> QueryAsync(this IDbConnection c, int id, DbTransaction? tx) => Task.FromResult("");
+                public static Task ExecuteAsync(this IDbConnection c, object value, IDbTransaction? tx = null) => Task.CompletedTask;
+                public static Task ExecuteAsync(this IDbConnection c, Task<int> value, DbTransaction? tx) => Task.CompletedTask;
+                public static Task ExecuteAsync(this IDbConnection c, string sql, IDbTransaction? tx = null) => Task.CompletedTask;
+            }
+            """;
+        const string members = """
+            public Task Delete(IDbConnection conn) => conn.ExecuteAsync("DELETE 1");
+
+                public Task Other(IDbConnection conn) => conn.ExecuteAsync(conn.QueryAsync(1));
+            """;
+
+        static string Code(string name, string body) =>
+            $$"""
+                {{FixUsings}}
+
+                {{stubs}}
+
+                {{Repository(name, body)}}
+                """;
+
+        await VerifyFixAsync(
+            Code("[|MyRepository|]", members),
+            Code(
+                "MyRepository",
+                members.Replace("\"DELETE 1\"", "\"DELETE 1\", tx: Transaction")
+            )
+        );
+    }
 }

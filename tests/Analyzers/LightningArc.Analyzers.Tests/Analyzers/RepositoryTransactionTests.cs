@@ -2,6 +2,9 @@ using LightningArc.Analyzers;
 using LightningArc.Analyzers.CodeFixes;
 using LightningArc.Analyzers.Tests.Verifiers;
 using Microsoft.CodeAnalysis.CodeFixes;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Text;
 using TUnit.Core;
 
 namespace LightningArc.Analyzers.Tests.Analyzers;
@@ -450,5 +453,58 @@ public class RepositoryTransactionTests
             .That(CodeFixProbe.ChangedMethods(source, fixedCode))
             .IsEqualTo("First,Second");
         await Assert.That(fixedCode.Split("tx: Transaction").Length - 1).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task Null_Conditional_Call_Marks_The_Name_And_Gets_The_Transaction()
+    {
+        const string members = """public Task? DoWork(IDbConnection? conn) => conn?.[|QueryAsync|]("SELECT 1");""";
+        const string fixedMembers =
+            """public Task? DoWork(IDbConnection? conn) => conn?.QueryAsync("SELECT 1", tx: Transaction);""";
+
+        await CodeFixVerifier<
+            RepositoryTransactionAnalyzer,
+            RepositoryTransactionCodeFixProvider
+        >.VerifyCodeFixAsync(
+            Repository(TypeMatchedStub, members),
+            Repository(TypeMatchedStub, fixedMembers)
+        );
+    }
+
+    [Test]
+    [Arguments(100_000)]
+    // The span of the call, but in another tree.
+    [Arguments(null)]
+    public async Task Fix_Is_Not_Offered_For_A_Location_Outside_The_Document(int? start)
+    {
+        var actions = await CodeFixProbe.GetOfferedActionsAsync<
+            RepositoryTransactionAnalyzer,
+            RepositoryTransactionCodeFixProvider
+        >(
+            Repository(
+                TypeMatchedStub,
+                """public async Task DoWork(IDbConnection conn) { await conn.[|QueryAsync|]("SELECT 1"); }"""
+            ),
+            rewrite: diagnostic =>
+            {
+                SyntaxTree tree = diagnostic.Location.SourceTree!;
+                Location additional =
+                    start == null
+                        ? Location.Create(
+                            CSharpSyntaxTree.ParseText(tree.ToString()),
+                            diagnostic.AdditionalLocations[0].SourceSpan
+                        )
+                        : Location.Create(tree, new TextSpan(start.Value, 1));
+
+                return Diagnostic.Create(
+                    diagnostic.Descriptor,
+                    diagnostic.Location,
+                    additionalLocations: [additional],
+                    "QueryAsync"
+                );
+            }
+        );
+
+        await Assert.That(actions).IsEmpty();
     }
 }

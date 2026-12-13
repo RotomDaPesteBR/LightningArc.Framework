@@ -198,9 +198,7 @@ public class ResultValueUnsafeAccessTests
             }
             """;
 
-        await VerifyWrapAsync(
-            code,
-            fixedCode);
+        await VerifyWrapAsync(code, fixedCode);
     }
 
     [Test]
@@ -548,9 +546,7 @@ public class ResultValueUnsafeAccessTests
             """
         );
 
-        await VerifyWrapAsync(
-            code,
-            fixedCode);
+        await VerifyWrapAsync(code, fixedCode);
     }
 
     [Test]
@@ -1064,15 +1060,15 @@ public class ResultValueUnsafeAccessTests
 
     private const string WrapTitle = "Use TryGetValue instead";
 
-    // The wrap has no equivalence key, so it is selected by position: it is the only action,
-    // index 0, unless the early return is offered before it. Hosts offer no Fix All without a
+    // The wrap has no equivalence key, so it is selected by position: index 0, as none of these
+    // fixtures offers the early return before it. Hosts offer no Fix All without a
     // key, so the harness must not check one.
-    private static Task VerifyWrapAsync(string code, string fixedCode, int codeActionIndex = 0) =>
+    private static Task VerifyWrapAsync(string code, string fixedCode) =>
         new CodeFixTest
         {
             TestCode = code,
             FixedCode = fixedCode,
-            CodeActionIndex = codeActionIndex,
+            CodeActionIndex = 0,
             CodeFixTestBehaviors = CodeFixTestBehaviors.SkipFixAllCheck,
         }.RunAsync(CancellationToken.None);
 
@@ -1096,6 +1092,10 @@ public class ResultValueUnsafeAccessTests
             {
                 TestState.AdditionalReferences.Add(assembly);
             }
+
+            // As in CodeFixVerifier: a fix that introduces a compiler warning must fail.
+            CompilerDiagnostics = CompilerDiagnostics.Warnings;
+            DisabledDiagnostics.Add("CS1591");
         }
     }
 

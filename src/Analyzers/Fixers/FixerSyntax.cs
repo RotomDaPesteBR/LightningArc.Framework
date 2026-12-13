@@ -43,7 +43,17 @@ internal static class FixerSyntax
             return null;
         }
 
-        TextSpan span = diagnostic.AdditionalLocations[0].SourceSpan;
+        Location location = diagnostic.AdditionalLocations[0];
+        TextSpan span = location.SourceSpan;
+        // A location from another snapshot of the document: FindNode would throw, or find an
+        // unrelated node.
+        if (
+            (location.SourceTree is { } tree && tree != root.SyntaxTree)
+            || !root.FullSpan.Contains(span)
+        )
+        {
+            return null;
+        }
 
         return root.FindNode(span, getInnermostNodeForTie: true)
             .AncestorsAndSelf()

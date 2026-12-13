@@ -44,13 +44,18 @@ public static class CodeFixProbe
     /// </summary>
     /// <param name="source">The source, optionally containing test markup.</param>
     /// <param name="excludedReferences">Project assemblies to leave out of the compilation.</param>
+    /// <param name="rewrite">Replaces the diagnostic before it reaches the provider.</param>
     /// <exception cref="InvalidOperationException">
     /// The source does not compile, or the analyzer reported nothing.
     /// </exception>
     public static async Task<IReadOnlyList<CodeAction>> GetOfferedActionsAsync<
         TAnalyzer,
         TCodeFix
-    >(string source, IEnumerable<Assembly>? excludedReferences = null)
+    >(
+        string source,
+        IEnumerable<Assembly>? excludedReferences = null,
+        Func<Diagnostic, Diagnostic>? rewrite = null
+    )
         where TAnalyzer : DiagnosticAnalyzer, new()
         where TCodeFix : CodeFixProvider, new()
     {
@@ -60,7 +65,7 @@ public static class CodeFixProbe
             source,
             excludedReferences
         );
-        Diagnostic diagnostic = diagnostics[0];
+        Diagnostic diagnostic = rewrite?.Invoke(diagnostics[0]) ?? diagnostics[0];
 
         List<CodeAction> actions = [];
         CodeFixContext context = new(
