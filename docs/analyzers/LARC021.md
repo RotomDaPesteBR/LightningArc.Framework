@@ -22,7 +22,7 @@ string s = maybeEmail?.Value ?? string.Empty; // no warning
 
 ## Code fix
 
-Rewrites each of the three call-site shapes (declarator initializer, assignment right-hand side, call argument) to `expr?.Value ?? string.Empty`. When the ValueObject's `Value` is not a `string` (e.g. `Currency.Value` is `decimal`, for which `?.Value ?? string.Empty` would not compile), the fix falls back to `expr?.ToString() ?? string.Empty` instead.
+Rewrites each of the three call-site shapes (declarator initializer, assignment right-hand side, call argument) to `expr?.Value ?? string.Empty`. The whole reported expression is rewritten and parenthesized when needed, so `f ? a : b` becomes `(f ? a : b)?.Value ?? string.Empty`. When the ValueObject's `Value` is not a `string` (e.g. `Currency.Value` is `decimal`, for which `?.Value ?? string.Empty` would not compile), the fix falls back to `expr?.ToString() ?? string.Empty` instead.
 
 ## Suppression
 

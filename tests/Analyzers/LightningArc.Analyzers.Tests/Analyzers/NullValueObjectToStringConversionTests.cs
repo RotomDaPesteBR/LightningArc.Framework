@@ -181,6 +181,100 @@ public class NullValueObjectToStringConversionTests
         >.VerifyCodeFixAsync(code, fixedCode);
     }
 
+    [Test]
+    public async Task Conditional_Of_Nullable_ValueObjects_Should_Report_Diagnostic()
+    {
+        string code = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                void Main(Email? a, Email? b, bool f)
+                {
+                    string s = [|f ? a : b|];
+                }
+            }
+            """;
+
+        await AnalyzerVerifier<NullValueObjectToStringConversionAnalyzer>.VerifyAnalyzerAsync(code);
+    }
+
+    [Test]
+    public async Task Fix_Parenthesizes_Conditional()
+    {
+        string code = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                void Main(Email? a, Email? b, bool f)
+                {
+                    string s = [|f ? a : b|];
+                }
+            }
+            """;
+
+        string fixedCode = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                void Main(Email? a, Email? b, bool f)
+                {
+                    string s = (f ? a : b)?.Value ?? string.Empty;
+                }
+            }
+            """;
+
+        await CodeFixVerifier<
+            NullValueObjectToStringConversionAnalyzer,
+            NullValueObjectToStringConversionCodeFixProvider
+        >.VerifyCodeFixAsync(code, fixedCode);
+    }
+
+    [Test]
+    public async Task Fix_Rewrites_Whole_Member_Access()
+    {
+        string code = $$"""
+            {{Usings}}
+
+            class Holder
+            {
+                public Email? Email { get; set; }
+            }
+
+            class Program
+            {
+                void Main(Holder holder)
+                {
+                    string s = [|holder.Email|];
+                }
+            }
+            """;
+
+        string fixedCode = $$"""
+            {{Usings}}
+
+            class Holder
+            {
+                public Email? Email { get; set; }
+            }
+
+            class Program
+            {
+                void Main(Holder holder)
+                {
+                    string s = holder.Email?.Value ?? string.Empty;
+                }
+            }
+            """;
+
+        await CodeFixVerifier<
+            NullValueObjectToStringConversionAnalyzer,
+            NullValueObjectToStringConversionCodeFixProvider
+        >.VerifyCodeFixAsync(code, fixedCode);
+    }
+
     // Currency has no implicit conversion to string (only to decimal), so any
     // string-slot usage is already broken code (CS0029) before the fix runs and the
     // shared CodeFixVerifier harness (which asserts compiler diagnostics) cannot

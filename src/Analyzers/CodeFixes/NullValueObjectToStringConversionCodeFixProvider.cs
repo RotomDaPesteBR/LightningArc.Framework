@@ -47,16 +47,16 @@ public class NullValueObjectToStringConversionCodeFixProvider : CodeFixProvider
         }
 
         // The diagnostic location is always the reported expression itself (declarator
-        // initializer value, assignment RHS, or argument expression). FindToken + a
-        // position-matched ancestor walk (rather than a bare FindNode) avoids accidentally
-        // grabbing a wrapping expression that happens to start at the same position.
+        // initializer value, assignment RHS, or argument expression). The ancestor walk
+        // matches the whole span: matching only the start would pick the innermost operand
+        // (`f` in `f ? a : b`), and a bare FindNode could return the wrapping argument.
         TextSpan diagnosticSpan = context.Diagnostics[0].Location.SourceSpan;
         SyntaxNode? node = root.FindToken(diagnosticSpan.Start).Parent;
 
         ExpressionSyntax? expression = node
             ?.AncestorsAndSelf()
             .OfType<ExpressionSyntax>()
-            .FirstOrDefault(e => e.Span.Start == diagnosticSpan.Start);
+            .FirstOrDefault(e => e.Span == diagnosticSpan);
 
         if (expression == null)
         {
@@ -91,16 +91,21 @@ public class NullValueObjectToStringConversionCodeFixProvider : CodeFixProvider
             return document;
         }
 
+        // `?.` binds tighter than conditional, coalesce, cast and await expressions.
+        ExpressionSyntax receiver = FixerSyntax
+            .ParenthesizeIfNeeded(original)
+            .WithoutTrivia();
+
         ExpressionSyntax nullSafeAccess = UsesStringValue(semanticModel, original)
             // original?.Value
             ? (ExpressionSyntax)
                 ConditionalAccessExpression(
-                    original.WithoutTrivia(),
+                    receiver,
                     MemberBindingExpression(IdentifierName("Value"))
                 )
             // original?.ToString()
             : ConditionalAccessExpression(
-                original.WithoutTrivia(),
+                receiver,
                 InvocationExpression(MemberBindingExpression(IdentifierName("ToString")))
             );
 
