@@ -1,6 +1,6 @@
 # LARC041 — Missing transaction in repository call
 
-**Severity:** Info  **Domain:** Data  **Code fix:** Yes: appends `transaction: Transaction`
+**Severity:** Info  **Domain:** Data  **Code fix:** Yes: appends `<parameter>: Transaction`
 
 ## What it detects
 
@@ -20,7 +20,14 @@ var users = await conn.QueryAsync<User>(sql, transaction: Transaction); // no wa
 
 ## Code fix
 
-Appends `transaction: Transaction` to the call.
+Appends `Transaction` as a named argument, using the real name of the target's transaction parameter (`transaction: Transaction`, or e.g. `tx: Transaction` when the parameter is declared as `IDbTransaction? tx`).
+
+The fix is not offered when the result would not compile or would change meaning:
+
+- the parameter type does not accept `DbTransaction?` (for example a provider-specific transaction type);
+- the call is in a context without access to the instance field, such as a `static` method or lambda;
+- a local, parameter or member named `Transaction` hides the `RepositoryBase` field;
+- adding the argument would bind the call to a different overload.
 
 ## Suppression
 
@@ -37,7 +44,7 @@ dotnet_diagnostic.LARC041.severity = none
 
 ## Scope & limitations
 
-This is a **presence check only**: passing `transaction: Transaction` satisfies the rule even when `Transaction` is null at runtime (self-managed mode) — by design for the dual self-managed/unit-of-work model. A named `transaction:` argument or a positional argument at the transaction parameter's index both count as provided. Only calls inside a `RepositoryBase`-derived class are examined, and only methods that actually declare a transaction parameter (a `transaction` name or `DbTransaction`-typed parameter) can trigger the rule. For why `ReleaseConnection` (not `using`) is the one correct disposal path in both modes, see [LARC044](LARC044.md).
+This is a **presence check only**: passing `transaction: Transaction` satisfies the rule even when `Transaction` is null at runtime (self-managed mode) — by design for the dual self-managed/unit-of-work model. A named argument for the transaction parameter (by its real name, or `transaction:`) or a positional argument at that parameter's index both count as provided. A differently named argument at that index does not. Only calls inside a `RepositoryBase`-derived class are examined, and only methods that actually declare a transaction parameter (a `transaction` name or `DbTransaction`-typed parameter) can trigger the rule. For why `ReleaseConnection` (not `using`) is the one correct disposal path in both modes, see [LARC044](LARC044.md).
 
 ## Related
 

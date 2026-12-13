@@ -212,4 +212,99 @@ public class RepositoryTransactionTests
             RepositoryTransactionCodeFixProvider
         >.VerifyCodeFixAsync(code, fixedCode);
     }
+
+    // Wraps a stub declaration and a repository method body into a fixture.
+    private static string Repository(string stubMethod, string members) =>
+        $$"""
+            {{FixUsings}}
+
+            public static class DbStubs
+            {
+                {{stubMethod}} => Task.CompletedTask;
+            }
+
+            public class MyRepository : RepositoryBase
+            {
+                public MyRepository(DbConnection conn, DbTransaction trans) : base(conn, trans) {}
+
+                {{members}}
+            }
+            """;
+
+    private const string TypeMatchedStub =
+        "public static Task QueryAsync(this IDbConnection c, string sql, IDbTransaction? tx = null, int timeout = 0)";
+
+    [Test]
+    public async Task Fix_Uses_Actual_Parameter_Name()
+    {
+        await CodeFixVerifier<
+            RepositoryTransactionAnalyzer,
+            RepositoryTransactionCodeFixProvider
+        >.VerifyCodeFixAsync(
+            Repository(
+                TypeMatchedStub,
+                """public async Task DoWork(IDbConnection conn) { await [|conn.QueryAsync("SELECT 1")|]; }"""
+            ),
+            Repository(
+                TypeMatchedStub,
+                """public async Task DoWork(IDbConnection conn) { await conn.QueryAsync("SELECT 1", tx: Transaction); }"""
+            )
+        );
+    }
+
+    [Test]
+    [Arguments("""conn.QueryAsync("SELECT 1", Transaction)""")]
+    [Arguments("""conn.QueryAsync(sql: "SELECT 1", Transaction)""")]
+    [Arguments("""conn.QueryAsync("SELECT 1", tx: Transaction)""")]
+    public async Task Type_Matched_Transaction_Provided_Should_Not_Report_Diagnostic(string call)
+    {
+        await AnalyzerVerifier<RepositoryTransactionAnalyzer>.VerifyAnalyzerAsync(
+            Repository(
+                TypeMatchedStub,
+                $$"""public async Task DoWork(IDbConnection conn) { await {{call}}; }"""
+            )
+        );
+    }
+
+    [Test]
+    public async Task Other_Named_Argument_At_Transaction_Position_Should_Report_Diagnostic()
+    {
+        await AnalyzerVerifier<RepositoryTransactionAnalyzer>.VerifyAnalyzerAsync(
+            Repository(
+                TypeMatchedStub,
+                """public async Task DoWork(IDbConnection conn) { await [|conn.QueryAsync("SELECT 1", timeout: 5)|]; }"""
+            )
+        );
+    }
+
+    [Test]
+    // The parameter type does not accept a DbTransaction.
+    [Arguments(
+        "public static Task QueryAsync(this IDbConnection c, string sql, string? transaction = null)",
+        """public async Task DoWork(IDbConnection conn) { await [|conn.QueryAsync("SELECT 1")|]; }"""
+    )]
+    // Instance property is unreachable from a static method.
+    [Arguments(
+        TypeMatchedStub,
+        """public static async Task DoWork(IDbConnection conn) { await [|conn.QueryAsync("SELECT 1")|]; }"""
+    )]
+    // A local shadows the inherited property.
+    [Arguments(
+        TypeMatchedStub,
+        """public async Task DoWork(IDbConnection conn) { DbTransaction? Transaction = null; await [|conn.QueryAsync("SELECT 1")|]; _ = Transaction; }"""
+    )]
+    // Adding the argument would bind a different overload.
+    [Arguments(
+        "public static Task QueryAsync(this IDbConnection c, string sql, IDbTransaction? tx = null) => Task.CompletedTask; public static Task QueryAsync(this IDbConnection c, string sql, DbTransaction? tx)",
+        """public async Task DoWork(IDbConnection conn) { await [|conn.QueryAsync("SELECT 1")|]; }"""
+    )]
+    public async Task Unsafe_Fix_Should_Not_Be_Offered(string stubMethod, string members)
+    {
+        var keys = await CodeFixProbe.GetOfferedKeysAsync<
+            RepositoryTransactionAnalyzer,
+            RepositoryTransactionCodeFixProvider
+        >(Repository(stubMethod, members));
+
+        await Assert.That(keys).IsEmpty();
+    }
 }

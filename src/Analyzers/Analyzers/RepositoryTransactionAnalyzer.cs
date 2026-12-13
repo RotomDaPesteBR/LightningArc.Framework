@@ -81,64 +81,23 @@ public class RepositoryTransactionAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        if (!IsDatabaseOperation(methodSymbol))
+        if (!DatabaseOperationRecognizer.IsDatabaseOperation(methodSymbol))
         {
             return;
         }
 
         // 3. Does it have a transaction parameter?
-        var transactionParam = methodSymbol.Parameters.FirstOrDefault(p =>
-            p.Name.Equals("transaction", StringComparison.OrdinalIgnoreCase)
-            || p.Type.Name.Contains("DbTransaction")
-        );
-
-        if (transactionParam == null)
+        if (DatabaseOperationRecognizer.FindTransactionParameter(methodSymbol) == null)
         {
             return;
         }
 
         // 4. Is the transaction argument provided?
-        if (!IsTransactionArgumentProvided(invocation, methodSymbol, context.SemanticModel))
+        if (!DatabaseOperationRecognizer.IsTransactionArgumentProvided(invocation, methodSymbol))
         {
             context.ReportDiagnostic(
                 Diagnostic.Create(Rule, invocation.GetLocation(), methodSymbol.Name)
             );
         }
-    }
-
-    private static bool IsDatabaseOperation(IMethodSymbol method) =>
-        DatabaseOperationRecognizer.IsDatabaseOperation(method);
-
-    private static bool IsTransactionArgumentProvided(
-        InvocationExpressionSyntax invocation,
-        IMethodSymbol method,
-        SemanticModel semanticModel
-    )
-    {
-        // Check for named argument "transaction"
-        var hasNamedTransaction = invocation.ArgumentList.Arguments.Any(a =>
-            a.NameColon != null && a.NameColon.Name.Identifier.ValueText == "transaction"
-        );
-        if (hasNamedTransaction)
-        {
-            return true;
-        }
-
-        // Check for positional argument
-        var transactionParamIndex = method
-            .Parameters.ToList()
-            .FindIndex(p => p.Name.Equals("transaction", StringComparison.OrdinalIgnoreCase));
-
-        if (
-            transactionParamIndex >= 0
-            && invocation.ArgumentList.Arguments.Count > transactionParamIndex
-        )
-        {
-            // Simplified check: if there is an argument at that position, assume it's the transaction
-            // (Unless it's explicitly null, but even then the user "provided" it)
-            return true;
-        }
-
-        return false;
     }
 }
