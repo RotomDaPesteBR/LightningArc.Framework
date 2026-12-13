@@ -8,7 +8,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace LightningArc.Analyzers.CodeFixes;
 
 /// <summary>
-/// Fix All for member-access diagnostics that applies one fix at a time, so each fix sees the
+/// Fix All that applies one fix at a time, so each fix sees the
 /// code produced by the previous ones. A batch fixer computes every edit from the original
 /// document, which lets two fixes declare the same variable name.
 /// </summary>
@@ -18,11 +18,11 @@ internal static class SequentialFixAll
     /// Applies the fix selected by <paramref name="equivalenceKey"/> to one access, or returns
     /// null when it no longer applies.
     /// </summary>
-    public delegate Document? ApplyFix(
+    public delegate Document? ApplyFix<in TNode>(
         Document document,
         SyntaxNode root,
         SemanticModel model,
-        MemberAccessExpressionSyntax access,
+        TNode target,
         string? equivalenceKey,
         CancellationToken cancellationToken
     );
@@ -31,20 +31,39 @@ internal static class SequentialFixAll
     /// Creates the provider for diagnostics reported on the <paramref name="memberName"/> name
     /// of a member access.
     /// </summary>
-    public static FixAllProvider Create(string memberName, ApplyFix apply) =>
+    public static FixAllProvider Create(
+        string memberName,
+        ApplyFix<MemberAccessExpressionSyntax> apply
+    ) =>
+        Create(
+            (root, diagnostic) =>
+                FixerSyntax.FindMemberAccess(root, diagnostic.Location.SourceSpan, memberName),
+            apply
+        );
+
+    /// <summary>
+    /// Creates the provider for diagnostics whose target node is located by
+    /// <paramref name="find"/>.
+    /// </summary>
+    public static FixAllProvider Create<TNode>(
+        Func<SyntaxNode, Diagnostic, TNode?> find,
+        ApplyFix<TNode> apply
+    )
+        where TNode : SyntaxNode =>
         FixAllProvider.Create(
             async (context, document, diagnostics) =>
-                await FixDocumentAsync(context, document, diagnostics, memberName, apply)
+                await FixDocumentAsync(context, document, diagnostics, find, apply)
                     .ConfigureAwait(false)
         );
 
-    private static async Task<Document> FixDocumentAsync(
+    private static async Task<Document> FixDocumentAsync<TNode>(
         FixAllContext context,
         Document document,
         ImmutableArray<Diagnostic> diagnostics,
-        string memberName,
-        ApplyFix apply
+        Func<SyntaxNode, Diagnostic, TNode?> find,
+        ApplyFix<TNode> apply
     )
+        where TNode : SyntaxNode
     {
         CancellationToken cancellationToken = context.CancellationToken;
         SyntaxNode? root = await document
@@ -60,15 +79,11 @@ internal static class SequentialFixAll
         List<SyntaxAnnotation> order = [];
         foreach (Diagnostic diagnostic in diagnostics.OrderBy(d => d.Location.SourceSpan.Start))
         {
-            MemberAccessExpressionSyntax? access = FixerSyntax.FindMemberAccess(
-                root,
-                diagnostic.Location.SourceSpan,
-                memberName
-            );
-            if (access != null && !targets.ContainsKey(access))
+            TNode? target = find(root, diagnostic);
+            if (target != null && !targets.ContainsKey(target))
             {
                 SyntaxAnnotation annotation = new();
-                targets.Add(access, annotation);
+                targets.Add(target, annotation);
                 order.Add(annotation);
             }
         }
@@ -88,12 +103,12 @@ internal static class SequentialFixAll
                 .GetSemanticModelAsync(cancellationToken)
                 .ConfigureAwait(false);
 
-            // An earlier fix may have replaced the access already.
-            MemberAccessExpressionSyntax? access = currentRoot
+            // An earlier fix may have replaced the target already.
+            TNode? target = currentRoot
                 ?.GetAnnotatedNodes(annotation)
-                .OfType<MemberAccessExpressionSyntax>()
+                .OfType<TNode>()
                 .FirstOrDefault();
-            if (currentRoot == null || model == null || access == null)
+            if (currentRoot == null || model == null || target == null)
             {
                 continue;
             }
@@ -102,7 +117,7 @@ internal static class SequentialFixAll
                 current,
                 currentRoot,
                 model,
-                access,
+                target,
                 context.CodeActionEquivalenceKey,
                 cancellationToken
             ) ?? current;

@@ -7,7 +7,7 @@ using Microsoft.CodeAnalysis.Diagnostics;
 namespace LightningArc.Analyzers;
 
 /// <summary>
-/// LARC003 - Detects ExpressionStatement where the invocation returns a Result type
+/// LARC003 - Detects ExpressionStatement where an invocation or await produces a Result type
 /// without consuming it.
 /// </summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
@@ -62,13 +62,14 @@ public class ResultDiscardedAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        if (expressionStatement.Expression is not InvocationExpressionSyntax invocation)
+        ExpressionSyntax expression = expressionStatement.Expression;
+        if (expression is not (InvocationExpressionSyntax or AwaitExpressionSyntax))
         {
             return;
         }
 
         TypeInfo typeInfo = context.SemanticModel.GetTypeInfo(
-            invocation,
+            expression,
             context.CancellationToken
         );
         if (typeInfo.Type is not INamedTypeSymbol returnType)
@@ -81,7 +82,7 @@ public class ResultDiscardedAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        Diagnostic diagnostic = Diagnostic.Create(Rule, invocation.GetLocation());
+        Diagnostic diagnostic = Diagnostic.Create(Rule, expression.GetLocation());
         context.ReportDiagnostic(diagnostic);
     }
 }

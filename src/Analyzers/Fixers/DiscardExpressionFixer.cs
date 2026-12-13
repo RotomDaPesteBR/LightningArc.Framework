@@ -34,18 +34,24 @@ internal static class DiscardExpressionFixer
             return document;
         }
 
+        SyntaxNode newRoot = root.ReplaceNode(statement, Rewrite(statement));
+        return document.WithSyntaxRoot(newRoot);
+    }
+
+    /// <summary>
+    /// Returns <paramref name="statement"/> with its value assigned to a discard.
+    /// </summary>
+    public static ExpressionStatementSyntax Rewrite(ExpressionStatementSyntax statement)
+    {
         AssignmentExpressionSyntax discardAssignment = AssignmentExpression(
             SyntaxKind.SimpleAssignmentExpression,
             IdentifierName(Identifier("_")),
             statement.Expression.WithoutTrivia()
         );
 
-        ExpressionStatementSyntax newStatement = statement
+        return statement
             .WithExpression(discardAssignment)
             .WithTriviaFrom(statement)
             .WithAdditionalAnnotations(Formatter.Annotation);
-
-        SyntaxNode newRoot = root.ReplaceNode(statement, newStatement);
-        return document.WithSyntaxRoot(newRoot);
     }
 }

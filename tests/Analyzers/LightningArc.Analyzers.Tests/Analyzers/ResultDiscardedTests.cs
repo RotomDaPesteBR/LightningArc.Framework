@@ -199,4 +199,334 @@ public class ResultDiscardedTests
             ResultDiscardedCodeFixProvider
         >.VerifyCodeFixAsync(code, fixedCode);
     }
+
+    private static string Fixture(string members) =>
+        $$"""
+        using System;
+        using System.Threading.Tasks;
+        using LightningArc.Results;
+
+        class Program
+        {
+            Result Do() => Result.Success();
+
+            Task<Result> DoAsync() => Task.FromResult(Result.Success());
+
+        {{members}}
+        }
+        """;
+
+    private static Task VerifyPropagateAsync(
+        string source,
+        string fixedSource,
+        bool wrap = true
+    ) =>
+        CodeFixVerifier<
+            ResultDiscardedAnalyzer,
+            ResultDiscardedCodeFixProvider
+        >.VerifyCodeFixAsync(
+            wrap ? Fixture(source) : source,
+            wrap ? Fixture(fixedSource) : fixedSource,
+            ResultDiscardedCodeFixProvider.PropagateKey
+        );
+
+    private static async Task AssertOnlyDiscardOfferedAsync(string source)
+    {
+        IReadOnlyList<string> keys = await CodeFixProbe.GetOfferedKeysAsync<
+            ResultDiscardedAnalyzer,
+            ResultDiscardedCodeFixProvider
+        >(source);
+
+        await Assert
+            .That(string.Join(",", keys))
+            .IsEqualTo(nameof(ResultDiscardedCodeFixProvider));
+    }
+
+    private const string SyncSource = """
+            Result M()
+            {
+                [|Do()|];
+                return Result.Success();
+            }
+        """;
+
+    private const string SyncFixed = """
+            Result M()
+            {
+                var result = Do();
+                if (result.IsFailure)
+                    return result.Error;
+                return Result.Success();
+            }
+        """;
+
+    [Test]
+    public async Task Awaited_Result_Discard_Reports()
+    {
+        await AnalyzerVerifier<ResultDiscardedAnalyzer>.VerifyAnalyzerAsync(
+            Fixture("    async Task M() { [|await DoAsync()|]; }")
+        );
+    }
+
+    [Test]
+    public async Task Awaited_Non_Result_Should_Not_Report_Diagnostic()
+    {
+        await AnalyzerVerifier<ResultDiscardedAnalyzer>.VerifyAnalyzerAsync(
+            Fixture("    async Task M() { await Task.Delay(1); _ = await DoAsync(); }")
+        );
+    }
+
+    [Test]
+    public async Task Awaited_Discard_Fix()
+    {
+        await CodeFixVerifier<
+            ResultDiscardedAnalyzer,
+            ResultDiscardedCodeFixProvider
+        >.VerifyCodeFixAsync(
+            Fixture("    async Task M() { [|await DoAsync()|]; }"),
+            Fixture("    async Task M() { _ = await DoAsync(); }"),
+            nameof(ResultDiscardedCodeFixProvider)
+        );
+    }
+
+    [Test]
+    public async Task Propagate_Is_Offered_Before_Discard()
+    {
+        IReadOnlyList<string> keys = await CodeFixProbe.GetOfferedKeysAsync<
+            ResultDiscardedAnalyzer,
+            ResultDiscardedCodeFixProvider
+        >(Fixture(SyncSource));
+
+        await Assert
+            .That(string.Join(",", keys))
+            .IsEqualTo("LARC003.Propagate,ResultDiscardedCodeFixProvider");
+    }
+
+    [Test]
+    public async Task Propagate_Sync() => await VerifyPropagateAsync(SyncSource, SyncFixed);
+
+    [Test]
+    public async Task Propagate_Async() =>
+        await VerifyPropagateAsync(
+            """
+                async Task<Result> M()
+                {
+                    [|await DoAsync()|];
+                    return Result.Success();
+                }
+            """,
+            """
+                async Task<Result> M()
+                {
+                    var result = await DoAsync();
+                    if (result.IsFailure)
+                        return result.Error;
+                    return Result.Success();
+                }
+            """
+        );
+
+    [Test]
+    public async Task Propagate_Conditional_Access_Await() =>
+        await VerifyPropagateAsync(
+            """
+                async Task<Result> M(Program other)
+                {
+                    [|await other?.DoAsync()|];
+                    return Result.Success();
+                }
+            """,
+            """
+                async Task<Result> M(Program other)
+                {
+                    var result = await other?.DoAsync();
+                    if (result.IsFailure)
+                        return result.Error;
+                    return Result.Success();
+                }
+            """
+        );
+
+    [Test]
+    public async Task Propagate_Unique_Name() =>
+        await VerifyPropagateAsync(
+            """
+                Result M()
+                {
+                    var result = 1;
+                    result++;
+                    [|Do()|];
+                    return Result.Success();
+                }
+            """,
+            """
+                Result M()
+                {
+                    var result = 1;
+                    result++;
+                    var result2 = Do();
+                    if (result2.IsFailure)
+                        return result2.Error;
+                    return Result.Success();
+                }
+            """
+        );
+
+    [Test]
+    public async Task Propagate_Keeps_Comments() =>
+        await VerifyPropagateAsync(
+            """
+                Result M()
+                {
+                    // before
+                    [|Do()|]; // after
+                    return Result.Success();
+                }
+            """,
+            """
+                Result M()
+                {
+                    // before
+                    var result = Do(); // after
+                    if (result.IsFailure)
+                        return result.Error;
+                    return Result.Success();
+                }
+            """
+        );
+
+    [Test]
+    public async Task Propagate_Inside_Lambda_Uses_Lambda_Return_Type() =>
+        await VerifyPropagateAsync(
+            """
+                void M()
+                {
+                    Func<Result> f = () =>
+                    {
+                        [|Do()|];
+                        return Result.Success();
+                    };
+                }
+            """,
+            """
+                void M()
+                {
+                    Func<Result> f = () =>
+                    {
+                        var result = Do();
+                        if (result.IsFailure)
+                            return result.Error;
+                        return Result.Success();
+                    };
+                }
+            """
+        );
+
+    [Test]
+    public async Task Propagate_Inside_Inferred_Lambda_Compiles() =>
+        await VerifyPropagateAsync(
+            """
+                void M()
+                {
+                    var f = () =>
+                    {
+                        [|Do()|];
+                        return Result.Success();
+                    };
+                    var g = Task.Run(async () =>
+                    {
+                        _ = await DoAsync();
+                        return Result<int>.Success(1);
+                    });
+                }
+            """,
+            """
+                void M()
+                {
+                    var f = () =>
+                    {
+                        var result = Do();
+                        if (result.IsFailure)
+                            return result.Error;
+                        return Result.Success();
+                    };
+                    var g = Task.Run(async () =>
+                    {
+                        _ = await DoAsync();
+                        return Result<int>.Success(1);
+                    });
+                }
+            """
+        );
+
+    [Test]
+    public async Task Propagate_FixAll_Uses_Distinct_Names() =>
+        await VerifyPropagateAsync(
+            """
+                async Task<Result> M()
+                {
+                    [|Do()|];
+                    [|await DoAsync()|];
+                    return Result.Success();
+                }
+            """,
+            """
+                async Task<Result> M()
+                {
+                    var result = Do();
+                    if (result.IsFailure)
+                        return result.Error;
+                    var result2 = await DoAsync();
+                    if (result2.IsFailure)
+                        return result2.Error;
+                    return Result.Success();
+                }
+            """
+        );
+
+    [Test]
+    [Arguments("\n")]
+    [Arguments("\r\n")]
+    public async Task Propagate_Preserves_Line_Endings(string newLine) =>
+        await VerifyPropagateAsync(
+            Fixture(SyncSource).ReplaceLineEndings(newLine),
+            Fixture(SyncFixed).ReplaceLineEndings(newLine),
+            wrap: false
+        );
+
+    [Test]
+    public async Task Propagate_Not_Offered_In_Void() =>
+        await AssertOnlyDiscardOfferedAsync(Fixture("    void M() { Do(); }"));
+
+    [Test]
+    [Arguments("Result M(bool b) { if (b) Do(); return Result.Success(); }")]
+    [Arguments("Result M() { try { } finally { Do(); } return Result.Success(); }")]
+    [Arguments("Result M(out int x) { Do(); x = 1; return Result.Success(); }")]
+    [Arguments("Result? Maybe() => null; Result M() { Maybe(); return Result.Success(); }")]
+    [Arguments("void M() { Action a = () => { Do(); }; }")]
+    public async Task Propagate_Not_Offered_When_It_Would_Not_Be_Safe(string member) =>
+        await AssertOnlyDiscardOfferedAsync(
+            "#nullable enable\n" + Fixture("    " + member)
+        );
+
+    [Test]
+    public async Task Propagate_Not_Offered_In_Top_Level_Statements() =>
+        await AssertOnlyDiscardOfferedAsync(
+            """
+            using LightningArc.Results;
+
+            Do();
+
+            static Result Do() => Result.Success();
+            """
+        );
+
+    [Test]
+    public async Task Propagate_Fixed_Code_Has_No_LARC002()
+    {
+        // Propagate_Sync pins SyncFixed as the fix output.
+        await AnalyzerVerifier<ResultErrorUnsafeAccessAnalyzer>.VerifyAnalyzerAsync(
+            Fixture(SyncFixed)
+        );
+    }
 }
