@@ -20,7 +20,15 @@ app.MapGet("/users/{id}", (Guid id) => GetUser(id).ToEndpointResult()); // no wa
 
 ## Code fix
 
-Available (single action). The fix appends `.ToEndpointResult()` to the lambda's returned expression — one edit for expression-bodied lambdas, one edit per `return` for block-bodied ones (returns inside a nested lambda are left alone, since they map a different `Result`).
+Available (single action). The fix appends `.ToEndpointResult()` to the lambda's returned expression — one edit for expression-bodied lambdas, one edit per `return` for block-bodied ones (returns inside a nested lambda are left alone, since they map a different `Result`). The returned expression is parenthesized when needed (`(await GetAsync()).ToEndpointResult()`), and `using LightningArc.Results.AspNetCore;` is added when `ToEndpointResult` is not already in scope.
+
+The fix is not offered when it would not compile:
+
+- the project does not reference `LightningArc.Results.AspNetCore`;
+- the lambda's return type is fixed to a `Result` (explicit return type, or a cast to a delegate such as `Func<Result>`);
+- a returned expression is not a `Result` of its own (`default`, `new()`, `null`, an `Error`);
+- the `return`s of a block lambda yield different `Result` types (e.g. `Result<int>` and `Result`);
+- the namespace is imported in another namespace block of the file, but not where the lambda is.
 
 ## Suppression
 

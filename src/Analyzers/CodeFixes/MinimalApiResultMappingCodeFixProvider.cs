@@ -18,7 +18,8 @@ namespace LightningArc.Analyzers.CodeFixes;
 /// <summary>
 /// Code fix for LARC060 - appends <c>.ToEndpointResult()</c> to the lambda's
 /// returned expression. Expression-bodied lambdas need a single edit; block-bodied
-/// lambdas get one edit per <c>return</c> (all applied by the same action).
+/// lambdas get one edit per <c>return</c> (all applied by the same action). The extension's
+/// namespace is imported when needed, and the fix is withheld when it would not compile.
 /// </summary>
 [ExportCodeFixProvider(
     LanguageNames.CSharp,
@@ -28,6 +29,8 @@ namespace LightningArc.Analyzers.CodeFixes;
 public class MinimalApiResultMappingCodeFixProvider : CodeFixProvider
 {
     private const string _title = "Append .ToEndpointResult()";
+    private const string _methodName = "ToEndpointResult";
+    private const string _extensionsNamespace = "LightningArc.Results.AspNetCore";
 
     public sealed override ImmutableArray<string> FixableDiagnosticIds =>
         [MinimalApiResultMappingAnalyzer.DiagnosticId];
@@ -54,30 +57,56 @@ public class MinimalApiResultMappingCodeFixProvider : CodeFixProvider
             node as LambdaExpressionSyntax
             ?? node?.AncestorsAndSelf().OfType<LambdaExpressionSyntax>().FirstOrDefault();
 
-        if (lambda == null)
+        SemanticModel? model = await context
+            .Document.GetSemanticModelAsync(context.CancellationToken)
+            .ConfigureAwait(false);
+
+        if (lambda == null || model == null)
         {
             return;
         }
 
+        List<ExpressionSyntax> targets = RewriteTargets(lambda);
+
+        if (
+            targets.Count == 0
+            || !CanRewrite(model, lambda, targets, context.CancellationToken)
+        )
+        {
+            return;
+        }
+
+        bool needsUsing = targets.Any(target => !IsMappingInScope(model, target));
+
+        if (needsUsing && !CanImportMapping(model.Compilation, root))
+        {
+            return;
+        }
+
+        context.RegisterCodeFix(
+            CodeAction.Create(
+                title: _title,
+                createChangedDocument: c =>
+                    AppendToExpressionsAsync(context.Document, targets, needsUsing, c),
+                equivalenceKey: nameof(MinimalApiResultMappingCodeFixProvider)
+            ),
+            context.Diagnostics[0]
+        );
+    }
+
+    /// <summary>
+    /// The expressions whose values <paramref name="lambda"/> returns.
+    /// </summary>
+    private static List<ExpressionSyntax> RewriteTargets(LambdaExpressionSyntax lambda)
+    {
         if (lambda.ExpressionBody != null)
         {
-            ExpressionSyntax body = lambda.ExpressionBody;
-            context.RegisterCodeFix(
-                CodeAction.Create(
-                    title: _title,
-                    createChangedDocument: c =>
-                        AppendToExpressionsAsync(context.Document, [body], c),
-                    equivalenceKey: nameof(MinimalApiResultMappingCodeFixProvider)
-                ),
-                context.Diagnostics[0]
-            );
-
-            return;
+            return [lambda.ExpressionBody];
         }
 
         if (lambda.Block == null)
         {
-            return;
+            return [];
         }
 
         // Only returns that belong to this lambda count — returns inside a
@@ -88,7 +117,7 @@ public class MinimalApiResultMappingCodeFixProvider : CodeFixProvider
         // Ancestor comparison is by instance: these nodes all come from the
         // same root the lambda was located in, so the parent chain reaches
         // that exact lambda instance.
-        List<ExpressionSyntax> returnedExpressions = lambda
+        return lambda
             .Block.DescendantNodes()
             .OfType<ReturnStatementSyntax>()
             .Where(r =>
@@ -96,22 +125,80 @@ public class MinimalApiResultMappingCodeFixProvider : CodeFixProvider
             )
             .Select(r => r.Expression!)
             .ToList();
+    }
 
-        if (returnedExpressions.Count == 0)
+    /// <summary>
+    /// Whether mapping every target still compiles: the lambda's return type must not be
+    /// fixed to a Result, and all targets must be of one and the same Result type (mixed
+    /// types would map to endpoint results without a common return type).
+    /// </summary>
+    private static bool CanRewrite(
+        SemanticModel model,
+        LambdaExpressionSyntax lambda,
+        List<ExpressionSyntax> targets,
+        CancellationToken cancellationToken
+    )
+    {
+        if (lambda is ParenthesizedLambdaExpressionSyntax { ReturnType: not null })
         {
-            return;
+            return false;
         }
 
-        context.RegisterCodeFix(
-            CodeAction.Create(
-                title: _title,
-                createChangedDocument: c =>
-                    AppendToExpressionsAsync(context.Document, returnedExpressions, c),
-                equivalenceKey: nameof(MinimalApiResultMappingCodeFixProvider)
-            ),
-            context.Diagnostics[0]
-        );
+        ResultTypeRecognizer recognizer = ResultTypeRecognizer.Resolve(model.Compilation);
+
+        if (
+            model.GetTypeInfo(lambda, cancellationToken).ConvertedType
+                is INamedTypeSymbol { DelegateInvokeMethod.ReturnType: var returnType }
+            && (
+                recognizer.IsResultType(returnType)
+                || returnType is INamedTypeSymbol { TypeArguments.Length: 1 } wrapper
+                    && recognizer.IsResultType(wrapper.TypeArguments[0])
+            )
+        )
+        {
+            return false;
+        }
+
+        ITypeSymbol? first = model.GetTypeInfo(targets[0], cancellationToken).Type;
+
+        return recognizer.IsResultType(first)
+            && !targets.Any(IsTargetTyped)
+            && targets.All(target =>
+                SymbolEqualityComparer.Default.Equals(
+                    model.GetTypeInfo(target, cancellationToken).Type,
+                    first
+                )
+            );
     }
+
+    // `default` and `new()` report the type they convert to, but have none of their own to
+    // call a member on.
+    private static bool IsTargetTyped(ExpressionSyntax expression) =>
+        expression switch
+        {
+            ParenthesizedExpressionSyntax parenthesized => IsTargetTyped(
+                parenthesized.Expression
+            ),
+            ImplicitObjectCreationExpressionSyntax => true,
+            _ => expression.IsKind(SyntaxKind.DefaultLiteralExpression),
+        };
+
+    private static bool IsMappingInScope(SemanticModel model, ExpressionSyntax target) =>
+        !model
+            .LookupSymbols(
+                target.SpanStart,
+                container: model.GetTypeInfo(target).Type,
+                name: _methodName,
+                includeReducedExtensionMethods: true
+            )
+            .IsEmpty;
+
+    // An import that already exists yet leaves the method out of scope (it sits in another
+    // namespace block) cannot be repaired by adding one.
+    private static bool CanImportMapping(Compilation compilation, SyntaxNode root) =>
+        compilation.GetTypeByMetadataName(_extensionsNamespace + ".ResultExtensions") != null
+        && root is CompilationUnitSyntax unit
+        && UsingDirectives.AddIfMissing(unit, _extensionsNamespace, LineFeed) != unit;
 
     private static SyntaxNode? OwningFunction(ReturnStatementSyntax r) =>
         r.Ancestors().FirstOrDefault(a =>
@@ -126,14 +213,15 @@ public class MinimalApiResultMappingCodeFixProvider : CodeFixProvider
         InvocationExpression(
             MemberAccessExpression(
                 SyntaxKind.SimpleMemberAccessExpression,
-                expression.WithoutTrivia(),
-                IdentifierName("ToEndpointResult")
+                FixerSyntax.ParenthesizeIfNeeded(expression.WithoutTrivia()),
+                IdentifierName(_methodName)
             )
         );
 
     private static async Task<Document> AppendToExpressionsAsync(
         Document document,
         List<ExpressionSyntax> targets,
+        bool addUsing,
         CancellationToken cancellationToken
     )
     {
@@ -154,6 +242,23 @@ public class MinimalApiResultMappingCodeFixProvider : CodeFixProvider
             );
         }
 
-        return editor.GetChangedDocument();
+        Document changed = editor.GetChangedDocument();
+
+        if (
+            !addUsing
+            || await changed.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false)
+                is not CompilationUnitSyntax root
+        )
+        {
+            return changed;
+        }
+
+        return changed.WithSyntaxRoot(
+            UsingDirectives.AddIfMissing(
+                root,
+                _extensionsNamespace,
+                FixerSyntax.DocumentEndOfLine(root)
+            )
+        );
     }
 }

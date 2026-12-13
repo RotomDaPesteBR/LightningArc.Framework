@@ -3,10 +3,12 @@ using System.Threading;
 using LightningArc.Analyzers;
 using LightningArc.Analyzers.CodeFixes;
 using LightningArc.Analyzers.Tests.Verifiers;
+using LightningArc.Results.AspNetCore;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Testing;
 using Microsoft.CodeAnalysis.Text;
 using TUnit.Core;
 
@@ -222,18 +224,213 @@ public class MinimalApiResultMappingTests
         await Assert.That(await ApplyFixAsync(source)).IsEqualTo(expectedFixed);
     }
 
+    private static string Handler(string usings, string lambda) =>
+        $$"""
+            {{usings}}
+            using System.Threading.Tasks;
+
+            class Program
+            {
+                static Task<Result> GetAsync() => Task.FromResult(Result.Success());
+
+                void Main(IEndpointRouteBuilder app)
+                {
+                    app.MapGet("/t", {{lambda}});
+                }
+            }
+            """;
+
+    private static Task VerifyFixAsync(string code, string fixedCode) =>
+        CodeFixVerifier<
+            MinimalApiResultMappingAnalyzer,
+            MinimalApiResultMappingCodeFixProvider
+        >.VerifyCodeFixAsync(code, fixedCode);
+
+    [Test]
+    public async Task Async_Await_Lambda_Fix_Parenthesizes() =>
+        await VerifyFixAsync(
+            Handler(Usings, "[|async () => await GetAsync()|]"),
+            Handler(Usings, "async () => (await GetAsync()).ToEndpointResult()")
+        );
+
+    [Test]
+    public async Task Conditional_Return_Fix_Parenthesizes() =>
+        await VerifyFixAsync(
+            Handler(
+                Usings,
+                "[|(bool f) => f ? Result.Success() : Result.Failure(Error.Application.Internal())|]"
+            ),
+            Handler(
+                Usings,
+                "(bool f) => (f ? Result.Success() : Result.Failure(Error.Application.Internal())).ToEndpointResult()"
+            )
+        );
+
+    [Test]
+    public async Task Fix_Adds_Using_When_Missing()
+    {
+        const string code = """
+            using LightningArc.Results;
+            using Microsoft.AspNetCore.Builder;
+            using Microsoft.AspNetCore.Routing;
+
+            class Program
+            {
+                void Main(IEndpointRouteBuilder app)
+                {
+                    app.MapGet("/t", [|() => Result.Success()|]);
+                }
+            }
+            """;
+
+        const string fixedCode = """
+            using LightningArc.Results;
+            using Microsoft.AspNetCore.Builder;
+            using Microsoft.AspNetCore.Routing;
+            using LightningArc.Results.AspNetCore;
+
+            class Program
+            {
+                void Main(IEndpointRouteBuilder app)
+                {
+                    app.MapGet("/t", () => Result.Success().ToEndpointResult());
+                }
+            }
+            """;
+
+        await VerifyFixAsync(code, fixedCode);
+    }
+
+    [Test]
+    public async Task Fix_Not_Offered_Without_AspNetCore_Reference()
+    {
+        const string code = """
+            using LightningArc.Results;
+            using Microsoft.AspNetCore.Builder;
+            using Microsoft.AspNetCore.Routing;
+
+            class Program
+            {
+                void Main(IEndpointRouteBuilder app)
+                {
+                    app.MapGet("/t", () => Result.Success());
+                }
+            }
+            """;
+
+        var keys = await CodeFixProbe.GetOfferedKeysAsync<
+            MinimalApiResultMappingAnalyzer,
+            MinimalApiResultMappingCodeFixProvider
+        >(code, excludedReferences: [typeof(EndpointResult).Assembly]);
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("(System.Func<Result>)([|() => Result.Success()|])")]
+    [Arguments("[|Result () => Result.Success()|]")]
+    public async Task Fix_Not_Offered_When_Lambda_Cannot_Be_Rewritten(string lambda)
+    {
+        var keys = await CodeFixProbe.GetOfferedKeysAsync<
+            MinimalApiResultMappingAnalyzer,
+            MinimalApiResultMappingCodeFixProvider
+        >(Handler(Usings, lambda));
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    public async Task FixAll_Adds_The_Using_Once()
+    {
+        const string code = """
+            using LightningArc.Results;
+            using Microsoft.AspNetCore.Builder;
+            using Microsoft.AspNetCore.Routing;
+
+            class Program
+            {
+                void Main(IEndpointRouteBuilder app)
+                {
+                    app.MapGet("/a", [|() => Result.Success()|]);
+                    app.MapGet("/b", [|() => Result.Success()|]);
+                }
+            }
+            """;
+
+        const string fixedCode = """
+            using LightningArc.Results;
+            using Microsoft.AspNetCore.Builder;
+            using Microsoft.AspNetCore.Routing;
+            using LightningArc.Results.AspNetCore;
+
+            class Program
+            {
+                void Main(IEndpointRouteBuilder app)
+                {
+                    app.MapGet("/a", () => Result.Success().ToEndpointResult());
+                    app.MapGet("/b", () => Result.Success().ToEndpointResult());
+                }
+            }
+            """;
+
+        await VerifyFixAsync(code, fixedCode);
+    }
+
+    // Block lambdas are never flagged, so these drive the provider directly.
+    [Test]
+    [Arguments("return Result.Success(1); return Result.Success();")]
+    [Arguments("return Result.Success(); return default;")]
+    [Arguments("return new(); return Result.Success();")]
+    public async Task Block_Lambda_Fix_Not_Offered_When_Returns_Cannot_All_Be_Mapped(
+        string body
+    )
+    {
+        string source = Handler(Usings, $$"""(bool f) => { if (f) { {{body}} } return Result.Success(); }""");
+
+        var (_, action) = await GetActionAsync(source);
+
+        await Assert.That(action).IsNull();
+    }
+
     private static async Task<string> ApplyFixAsync(string source)
     {
+        var (document, action) = await GetActionAsync(source);
+        await Assert.That(action).IsNotNull();
+
+        var operations = await action!.GetOperationsAsync(CancellationToken.None);
+        var applyChanges = operations.OfType<ApplyChangesOperation>().Single();
+        Document fixedDocument = applyChanges.ChangedSolution.GetDocument(document.Id)!;
+        var text = await fixedDocument.GetTextAsync(CancellationToken.None);
+        return text.ToString();
+    }
+
+    private static async Task<(Document, CodeAction?)> GetActionAsync(
+        string source
+    )
+    {
+        var frameworkReferences = await ReferenceAssemblies.Net.Net100.ResolveAsync(
+            LanguageNames.CSharp,
+            CancellationToken.None
+        );
+
         using AdhocWorkspace workspace = new();
         Document document = workspace
             .AddProject("Fixes", LanguageNames.CSharp)
+            .AddMetadataReferences(frameworkReferences)
+            .AddMetadataReferences(
+                CodeFixReferences.Assemblies.Select(a =>
+                    MetadataReference.CreateFromFile(a.Location)
+                )
+            )
             .AddDocument("Fix.cs", source);
 
         SyntaxTree? tree = await document.GetSyntaxTreeAsync(CancellationToken.None);
         await Assert.That(tree).IsNotNull();
 
         var root = await tree!.GetRootAsync(CancellationToken.None);
-        var lambda = root.DescendantNodes().OfType<LambdaExpressionSyntax>().First();
+        var lambda = root.DescendantNodes()
+            .OfType<LambdaExpressionSyntax>()
+            .First();
 
         Diagnostic diagnostic = Diagnostic.Create(
             MinimalApiResultMappingAnalyzer.Rule,
@@ -249,12 +446,7 @@ public class MinimalApiResultMappingTests
         );
 
         await new MinimalApiResultMappingCodeFixProvider().RegisterCodeFixesAsync(context);
-        await Assert.That(action).IsNotNull();
 
-        var operations = await action!.GetOperationsAsync(CancellationToken.None);
-        var applyChanges = operations.OfType<ApplyChangesOperation>().Single();
-        Document fixedDocument = applyChanges.ChangedSolution.GetDocument(document.Id)!;
-        var text = await fixedDocument.GetTextAsync(CancellationToken.None);
-        return text.ToString();
+        return (document, action);
     }
 }
