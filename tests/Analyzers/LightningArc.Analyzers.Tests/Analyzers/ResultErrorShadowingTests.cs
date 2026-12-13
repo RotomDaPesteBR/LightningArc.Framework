@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Linq;
 using System.Threading;
 using LightningArc.Analyzers;
@@ -322,12 +323,16 @@ public class ResultErrorShadowingTests
 
     private static async Task<string> ApplyFixAsync(string source)
     {
+        ImmutableArray<MetadataReference> frameworkReferences =
+            await ReferenceAssemblies.Net.Net100.ResolveAsync(
+                LanguageNames.CSharp,
+                CancellationToken.None
+            );
+
         using AdhocWorkspace workspace = new();
         var project = workspace
             .AddProject("Pins", LanguageNames.CSharp)
-            .AddMetadataReference(
-                MetadataReference.CreateFromFile(typeof(object).Assembly.Location)
-            )
+            .AddMetadataReferences(frameworkReferences)
             .AddMetadataReference(
                 MetadataReference.CreateFromFile(typeof(Result).Assembly.Location)
             );
@@ -365,69 +370,158 @@ public class ResultErrorShadowingTests
     }
 
     [Test]
-    public async Task CodeFix_With_Result_Failure_Return_Offers_No_Fix()
+    public async Task Fix_Parenthesizes_Conditional_Return()
     {
-        // `Error + Result` has no operator overload, so a `Result.Failure(...)`
-        // return still warns but gets no fix. Drive the provider directly with
-        // real references so the withholding is meaningful, not vacuous.
-        const string source = """
-            using LightningArc.Results;
+        // Driven directly: the analyzer only reports invocations and object creations,
+        // so no diagnostic reaches a conditional return through the harness.
+        const string source = $$"""
+            {{Usings}}
 
             class Program
             {
-                Result Main(Result result)
+                Result Main(Result result, bool flag)
                 {
                     if (result.IsFailure)
                     {
-                        return Result.Failure(Error.Validation.InvalidParameter("Shadowed"));
+                        return flag ? Error.Validation.MissingField("Shadowed") : Error.Validation.MissingField("b");
                     }
                     return Result.Success();
                 }
             }
             """;
 
-        await Assert.That(await CountFixesOfferedAsync(source)).IsEqualTo(0);
+        const string expectedFixed = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                Result Main(Result result, bool flag)
+                {
+                    if (result.IsFailure)
+                    {
+                        return result.Error + (flag ? Error.Validation.MissingField("Shadowed") : Error.Validation.MissingField("b"));
+                    }
+                    return Result.Success();
+                }
+            }
+            """;
+
+        await Assert.That(await ApplyFixAsync(source)).IsEqualTo(expectedFixed);
     }
 
-    private static async Task<int> CountFixesOfferedAsync(string source)
+    [Test]
+    public async Task Fix_Rewrites_Result_Failure_Argument()
     {
-        using AdhocWorkspace workspace = new();
-        var project = workspace
-            .AddProject("Guards", LanguageNames.CSharp)
-            .AddMetadataReference(
-                MetadataReference.CreateFromFile(typeof(object).Assembly.Location)
-            )
-            .AddMetadataReference(
-                MetadataReference.CreateFromFile(
-                    typeof(LightningArc.Results.Result).Assembly.Location
-                )
-            );
-        Document document = project.AddDocument("Guard.cs", source);
-
-        SyntaxTree? tree = await document.GetSyntaxTreeAsync(CancellationToken.None);
-        await Assert.That(tree).IsNotNull();
-
-        var root = await tree!.GetRootAsync(CancellationToken.None);
-        var failureCall = root
-            .DescendantNodes()
-            .OfType<InvocationExpressionSyntax>()
-            .First(i => i.Expression.ToString().Contains("Failure"));
-
-        Diagnostic diagnostic = Diagnostic.Create(
-            ResultErrorShadowingAnalyzer.Rule,
-            Location.Create(tree, failureCall.Span)
+        await VerifyFailureArgumentFixAsync(
+            "Error.Application.Internal()",
+            "result.Error + Error.Application.Internal()"
         );
+    }
 
-        int fixesOffered = 0;
-        var context = new CodeFixContext(
-            document,
-            diagnostic,
-            (action, diagnostics) => fixesOffered++,
-            CancellationToken.None
+    [Test]
+    [Arguments(
+        "flag ? Error.Application.Internal() : other",
+        "result.Error + (flag ? Error.Application.Internal() : other)"
+    )]
+    [Arguments(
+        "other ?? Error.Application.Internal()",
+        "result.Error + (other ?? Error.Application.Internal())"
+    )]
+    [Arguments("boxed as Error", "result.Error + (boxed as Error)")]
+    [Arguments("(Error)boxed", "result.Error + ((Error)boxed)")]
+    [Arguments(
+        "flag switch { true => other, _ => Error.Application.Internal() }",
+        "result.Error + (flag switch { true => other, _ => Error.Application.Internal() })"
+    )]
+    public async Task Fix_Parenthesizes_Result_Failure_Argument(
+        string argument,
+        string fixedArgument
+    )
+    {
+        await VerifyFailureArgumentFixAsync(argument, fixedArgument);
+    }
+
+    [Test]
+    public async Task Fix_Is_Withheld_For_Target_Typed_Result_Failure_Argument()
+    {
+        // A target-typed conditional has no type as an operand of `+`.
+        const string source = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                Result Main(Result result, bool flag)
+                {
+                    if (result.IsFailure)
+                    {
+                        return Result.Failure(flag ? default : null);
+                    }
+                    return Result.Success();
+                }
+            }
+            """;
+
+        await Assert.That(await GetOfferedKeysAsync(source)).IsEmpty();
+    }
+
+    [Test]
+    public async Task Fix_Is_Withheld_When_Return_Type_Does_Not_Accept_Error()
+    {
+        // `+` yields `Error`, which does not convert back to a derived error type.
+        const string source = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                AggregateError Main(Result result)
+                {
+                    if (result.IsFailure)
+                    {
+                        return Create();
+                    }
+                    return null;
+                }
+
+                AggregateError Create() => null;
+            }
+            """;
+
+        await Assert.That(await GetOfferedKeysAsync(source)).IsEmpty();
+    }
+
+    private static Task<IReadOnlyList<string>> GetOfferedKeysAsync(string source) =>
+        CodeFixProbe.GetOfferedKeysAsync<
+            ResultErrorShadowingAnalyzer,
+            ResultErrorShadowingCodeFixProvider
+        >(source);
+
+    private static async Task VerifyFailureArgumentFixAsync(
+        string argument,
+        string fixedArgument
+    )
+    {
+        const string template = """
+            using LightningArc.Results;
+
+            class Program
+            {
+                Result Main(Result result, bool flag, Error other, object boxed)
+                {
+                    if (result.IsFailure)
+                    {
+                        return Result.Failure(ARGUMENT);
+                    }
+                    return Result.Success();
+                }
+            }
+            """;
+
+        await CodeFixVerifier<
+            ResultErrorShadowingAnalyzer,
+            ResultErrorShadowingCodeFixProvider
+        >.VerifyCodeFixAsync(
+            template.Replace("Result.Failure(ARGUMENT)", $"[|Result.Failure({argument})|]"),
+            template.Replace("ARGUMENT", fixedArgument)
         );
-
-        await new ResultErrorShadowingCodeFixProvider().RegisterCodeFixesAsync(context);
-
-        return fixesOffered;
     }
 }

@@ -27,7 +27,14 @@ if (result.IsFailure)
 
 ## Code fix
 
-Available. The fix rewrites `return <newError>;` to `return <guard>.Error + <newError>;`, using the `Error` `+` accumulation idiom (a guard that already *is* an `Error` is combined bare, without `.Error`). The guard is resolved with the same logic the analyzer uses — never re-derived. Withholding conditions (no fix is offered): when no failure guard resolves at the return, or when the returned expression is itself a `Result` (e.g. `Result.Failure(...)`) rather than an `Error`, since `Error + Result` has no operator overload.
+Available. The fix rewrites `return <newError>;` to `return <guard>.Error + <newError>;`, using the `Error` `+` accumulation idiom (a guard that already *is* an `Error` is combined bare, without `.Error`). For `return Result.Failure(<newError>);` the argument is rewritten: `return Result.Failure(<guard>.Error + <newError>);`. The new error is parenthesized when operator precedence requires it. The guard is resolved with the same logic the analyzer uses — never re-derived.
+
+No fix is offered when:
+
+- no failure guard resolves at the return;
+- the returned expression is a `Result` other than a `Result.Failure(Error)` call (e.g. `Result<T>.Failure(...)`), since `Error + Result` has no operator overload;
+- the combined expression would not compile, e.g. a target-typed operand such as `flag ? default : null`;
+- the return type does not accept the `Error` produced by `+`, e.g. a method returning `AggregateError`.
 
 ## Suppression
 

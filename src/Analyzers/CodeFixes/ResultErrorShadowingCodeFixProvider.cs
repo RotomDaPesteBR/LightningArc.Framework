@@ -17,7 +17,8 @@ namespace LightningArc.Analyzers.CodeFixes;
 /// <summary>
 /// Code fix for LARC005 - rewrites <c>return &lt;newError&gt;;</c> to
 /// <c>return &lt;guard&gt;.Error + &lt;newError&gt;;</c> so the original failure is
-/// preserved instead of shadowed. The guard is resolved with the same
+/// preserved instead of shadowed. For <c>return Result.Failure(&lt;newError&gt;);</c> the
+/// argument is rewritten instead. The guard is resolved with the same
 /// <see cref="FailureGuardResolver"/> logic the analyzer uses — never re-derived.
 /// </summary>
 [ExportCodeFixProvider(
@@ -99,11 +100,47 @@ public class ResultErrorShadowingCodeFixProvider : CodeFixProvider
             return;
         }
 
-        // Only Error-typed returns can be combined with `+`: there is no
-        // `Error + Result` overload, so a `Result.Failure(...)` return is
-        // deliberately left without a fix.
-        ITypeSymbol? returnedType = semanticModel.GetTypeInfo(returned).Type;
-        if (returnedType == null || !recognizer.IsErrorType(returnedType))
+        // There is no `Error + Result` overload, so for `Result.Failure(error)` the
+        // argument is combined instead of the whole return.
+        ExpressionSyntax? failureArgument = GetFailureArgument(
+            returned,
+            semanticModel,
+            recognizer
+        );
+        ExpressionSyntax target = failureArgument ?? returned;
+
+        ITypeSymbol? targetType = semanticModel.GetTypeInfo(target).Type;
+        if (targetType == null || !recognizer.IsErrorType(targetType))
+        {
+            return;
+        }
+
+        // `+` yields `Error`, which must still convert to the type the return expects
+        // (it does not for a method returning a type derived from `Error`).
+        if (
+            failureArgument == null
+            && semanticModel.GetTypeInfo(returned).ConvertedType is { } expectedType
+            && !semanticModel
+                .Compilation.ClassifyCommonConversion(recognizer.ErrorType!, expectedType)
+                .IsImplicit
+        )
+        {
+            return;
+        }
+
+        ExpressionSyntax combined = Combine(target, guards, recognizer);
+
+        // Withhold when the combination does not bind, e.g. a target-typed operand.
+        if (
+            semanticModel
+                .GetSpeculativeSymbolInfo(
+                    target.SpanStart,
+                    combined,
+                    SpeculativeBindingOption.BindAsExpression
+                )
+                .Symbol
+            is not IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator }
+        )
         {
             return;
         }
@@ -112,40 +149,40 @@ public class ResultErrorShadowingCodeFixProvider : CodeFixProvider
             CodeAction.Create(
                 title: _title,
                 createChangedDocument: c =>
-                    CombineWithGuardAsync(
-                        context.Document,
-                        holder,
-                        returned,
-                        guards,
-                        recognizer,
-                        c
-                    ),
+                    ReplaceAsync(context.Document, target, combined, c),
                 equivalenceKey: nameof(ResultErrorShadowingCodeFixProvider)
             ),
             context.Diagnostics[0]
         );
     }
 
-    private static async Task<Document> CombineWithGuardAsync(
-        Document document,
-        SyntaxNode holder,
+    /// <summary>
+    /// The argument of <paramref name="returned"/> when it is a call to
+    /// <c>Result.Failure(Error)</c> on the non-generic <c>Result</c>; otherwise null.
+    /// </summary>
+    private static ExpressionSyntax? GetFailureArgument(
         ExpressionSyntax returned,
+        SemanticModel semanticModel,
+        ResultTypeRecognizer recognizer
+    ) =>
+        returned is InvocationExpressionSyntax { ArgumentList.Arguments.Count: 1 } invocation
+        && semanticModel.GetSymbolInfo(invocation).Symbol
+            is IMethodSymbol { Name: "Failure", IsStatic: true, Parameters.Length: 1 } method
+        && SymbolEqualityComparer.Default.Equals(method.ContainingType, recognizer.ResultType)
+        && recognizer.IsErrorType(method.Parameters[0].Type)
+            ? invocation.ArgumentList.Arguments[0].Expression
+            : null;
+
+    /// <summary>
+    /// Builds <c>g1.Error + g2.Error + &lt;newError&gt;</c>, chaining every guard
+    /// left-associatively and parenthesizing the new error when needed.
+    /// </summary>
+    private static ExpressionSyntax Combine(
+        ExpressionSyntax newError,
         ImmutableArray<ISymbol> guards,
-        ResultTypeRecognizer recognizer,
-        CancellationToken cancellationToken
+        ResultTypeRecognizer recognizer
     )
     {
-        SyntaxNode? root = await document
-            .GetSyntaxRootAsync(cancellationToken)
-            .ConfigureAwait(false);
-
-        if (root == null)
-        {
-            return document;
-        }
-
-        // Chain every unconsumed guard left-associatively:
-        // return g1.Error + g2.Error + <newError>;
         ExpressionSyntax combined = GuardAccess(guards[0], recognizer);
         for (int i = 1; i < guards.Length; i++)
         {
@@ -156,23 +193,29 @@ public class ResultErrorShadowingCodeFixProvider : CodeFixProvider
             );
         }
 
-        combined = BinaryExpression(
+        return BinaryExpression(
             SyntaxKind.AddExpression,
             combined,
-            returned.WithoutTrivia()
+            FixerSyntax.ParenthesizeIfNeeded(newError.WithoutTrivia())
         )
-            .WithTriviaFrom(returned)
+            .WithTriviaFrom(newError)
             .WithAdditionalAnnotations(Formatter.Annotation);
+    }
 
-        SyntaxNode replacement = holder switch
-        {
-            ReturnStatementSyntax ret => ret.WithExpression(combined),
-            ArrowExpressionClauseSyntax arrow => arrow.WithExpression(combined),
-            _ => holder,
-        };
+    private static async Task<Document> ReplaceAsync(
+        Document document,
+        ExpressionSyntax target,
+        ExpressionSyntax replacement,
+        CancellationToken cancellationToken
+    )
+    {
+        SyntaxNode? root = await document
+            .GetSyntaxRootAsync(cancellationToken)
+            .ConfigureAwait(false);
 
-        SyntaxNode newRoot = root.ReplaceNode(holder, replacement);
-        return document.WithSyntaxRoot(newRoot);
+        return root == null
+            ? document
+            : document.WithSyntaxRoot(root.ReplaceNode(target, replacement));
     }
 
     /// <summary>
