@@ -259,6 +259,255 @@ public class RedundantResultTryCatchTests
         >.VerifyCodeFixAsync(code, fixedCode);
     }
 
+    [Test]
+    public async Task Try_With_Finally_Should_Not_Report()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                Result Main()
+                {
+                    try
+                    {
+                        return Foo();
+                    }
+                    catch (Exception)
+                    {
+                        return Error.Application.Internal();
+                    }
+                    finally
+                    {
+                        Cleanup();
+                    }
+                }
+
+                Result Foo() => Result.Success();
+
+                void Cleanup() { }
+            }
+            """;
+
+        await AnalyzerVerifier<RedundantResultTryCatchAnalyzer>.VerifyAnalyzerAsync(code);
+    }
+
+    [Test]
+    public async Task Catch_With_Filter_Should_Not_Report()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                Result Main()
+                {
+                    try
+                    {
+                        return Result.Success();
+                    }
+                    catch (Exception ex) when (ex is TimeoutException)
+                    {
+                        return Error.Application.Internal();
+                    }
+                }
+            }
+            """;
+
+        await AnalyzerVerifier<RedundantResultTryCatchAnalyzer>.VerifyAnalyzerAsync(code);
+    }
+
+    [Test]
+    public async Task Fix_Not_Offered_For_Embedded_Try()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                Result Main(bool flag)
+                {
+                    if (flag)
+                        [|try|]
+                        {
+                            return Result.Success();
+                        }
+                        catch (Exception)
+                        {
+                            return Error.Application.Internal();
+                        }
+
+                    return Result.Success();
+                }
+            }
+            """;
+
+        await AssertNoFixOfferedAsync(code);
+    }
+
+    [Test]
+    public async Task Fix_Not_Offered_When_Splice_Collides()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                Result Main()
+                {
+                    [|try|]
+                    {
+                        var x = 1;
+                        return Foo(x);
+                    }
+                    catch (Exception)
+                    {
+                        return Error.Application.Internal();
+                    }
+
+                    var x = 2;
+                }
+
+                Result Foo(int value) => Result.Success();
+            }
+            """;
+
+        await AssertNoFixOfferedAsync(code);
+    }
+
+    [Test]
+    public async Task Fix_Not_Offered_When_Out_Var_Collides_With_Nested_Local()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                Result Main(bool flag)
+                {
+                    if (flag)
+                    {
+                        int x = 2;
+                        Console.WriteLine(x);
+                    }
+
+                    [|try|]
+                    {
+                        int.TryParse("1", out var x);
+                        return Foo(x);
+                    }
+                    catch (Exception)
+                    {
+                        return Error.Application.Internal();
+                    }
+                }
+
+                Result Foo(int value) => Result.Success();
+            }
+            """;
+
+        await AssertNoFixOfferedAsync(code);
+    }
+
+    [Test]
+    public async Task Fix_Not_Offered_When_Splice_Would_Shadow_A_Member()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                private int x;
+
+                Result Main(bool flag)
+                {
+                    if (flag)
+                    {
+                        return Foo(x);
+                    }
+
+                    [|try|]
+                    {
+                        var x = 1;
+                        return Foo(x);
+                    }
+                    catch (Exception)
+                    {
+                        return Error.Application.Internal();
+                    }
+                }
+
+                Result Foo(int value) => Result.Success();
+            }
+            """;
+
+        await AssertNoFixOfferedAsync(code);
+    }
+
+    [Test]
+    public async Task CodeFix_Should_Splice_Locals_That_Do_Not_Collide()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                private readonly int x = 1;
+
+                Result Main()
+                {
+                    Console.WriteLine(this.x);
+
+                    [|try|]
+                    {
+                        var x = 1;
+                        return Foo(x);
+                    }
+                    catch (Exception)
+                    {
+                        return Error.Application.Internal();
+                    }
+                }
+
+                Result Foo(int value) => Result.Success();
+            }
+            """;
+
+        const string fixedCode = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                private readonly int x = 1;
+
+                Result Main()
+                {
+                    Console.WriteLine(this.x);
+
+                    var x = 1;
+                    return Foo(x);
+                }
+
+                Result Foo(int value) => Result.Success();
+            }
+            """;
+
+        await CodeFixVerifier<
+            RedundantResultTryCatchAnalyzer,
+            RedundantResultTryCatchCodeFixProvider
+        >.VerifyCodeFixAsync(code, fixedCode);
+    }
+
+    private static async Task AssertNoFixOfferedAsync(string code)
+    {
+        IReadOnlyList<string> keys = await CodeFixProbe.GetOfferedKeysAsync<
+            RedundantResultTryCatchAnalyzer,
+            RedundantResultTryCatchCodeFixProvider
+        >(code);
+
+        await Assert.That(keys).IsEmpty();
+    }
+
     // Minimal harness mirroring AnalyzerVerifier.Test but WITHOUT the
     // LightningArc.Results.AspNetCore reference, so ResultExceptionHandler is
     // invisible and the LARC006 compilation gate stays closed. Test-file-only;

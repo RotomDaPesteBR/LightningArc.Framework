@@ -85,16 +85,18 @@ public class RedundantResultTryCatchAnalyzer : DiagnosticAnalyzer
     {
         TryStatementSyntax tryStatement = (TryStatementSyntax)context.Node;
 
-        // We are looking for try-catch blocks with a single catch clause
-        if (tryStatement.Catches.Count != 1)
+        // We are looking for try-catch blocks with a single catch clause. A finally block does
+        // work the middleware cannot do, so such a try is not redundant.
+        if (tryStatement.Catches.Count != 1 || tryStatement.Finally != null)
         {
             return;
         }
 
         var catchClause = tryStatement.Catches[0];
 
-        // 1. Is it catching a broad exception? (Exception or nothing)
-        if (!IsBroadCatch(catchClause, context.SemanticModel))
+        // 1. Is it catching a broad exception? (Exception or nothing), without a filter:
+        // a filter lets some exceptions propagate, so the catch is selective on purpose.
+        if (catchClause.Filter != null || !IsBroadCatch(catchClause, context.SemanticModel))
         {
             return;
         }

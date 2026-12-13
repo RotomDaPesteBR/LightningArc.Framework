@@ -50,7 +50,7 @@ public class RedundantResultTryCatchCodeFixProvider : CodeFixProvider
         TryStatementSyntax? tryStatement =
             node as TryStatementSyntax ?? node?.FirstAncestorOrSelf<TryStatementSyntax>();
 
-        if (tryStatement == null)
+        if (tryStatement == null || !CanSplice(tryStatement))
         {
             return;
         }
@@ -63,6 +63,84 @@ public class RedundantResultTryCatchCodeFixProvider : CodeFixProvider
             ),
             context.Diagnostics[0]
         );
+    }
+
+    /// <summary>
+    /// Whether the try block's statements can replace the try statement without changing what
+    /// any name means.
+    /// </summary>
+    private static bool CanSplice(TryStatementSyntax tryStatement)
+    {
+        // An embedded statement (e.g. under an if without braces) has room for one statement only.
+        if (tryStatement.Parent is not BlockSyntax parentBlock)
+        {
+            return false;
+        }
+
+        HashSet<string> movedNames =
+        [
+            .. tryStatement.Block.Statements.SelectMany(GetNamesDeclaredInEnclosingScope),
+        ];
+
+        if (movedNames.Count == 0)
+        {
+            return true;
+        }
+
+        // Another declaration of a moved name would no longer compile; another use of it refers
+        // to a member today and would bind to the moved local instead.
+        return !parentBlock
+            .DescendantNodes(node => node != tryStatement)
+            .Where(node => node != tryStatement)
+            .Any(node =>
+                GetDeclaredName(node) is { } declared && movedNames.Contains(declared)
+                || IsSimpleNameUse(node, out string used) && movedNames.Contains(used)
+            );
+    }
+
+    private static IEnumerable<string> GetNamesDeclaredInEnclosingScope(StatementSyntax statement) =>
+        statement
+            .DescendantNodesAndSelf(node =>
+                node
+                    is not (
+                        BlockSyntax
+                        or AnonymousFunctionExpressionSyntax
+                        or LocalFunctionStatementSyntax
+                    )
+            )
+            .Select(GetDeclaredName)
+            .OfType<string>();
+
+    private static string? GetDeclaredName(SyntaxNode node) =>
+        node switch
+        {
+            VariableDeclaratorSyntax { Parent.Parent: not BaseFieldDeclarationSyntax } declarator =>
+                declarator.Identifier.ValueText,
+            SingleVariableDesignationSyntax designation => designation.Identifier.ValueText,
+            ForEachStatementSyntax forEach => forEach.Identifier.ValueText,
+            LocalFunctionStatementSyntax localFunction => localFunction.Identifier.ValueText,
+            ParameterSyntax parameter => parameter.Identifier.ValueText,
+            CatchDeclarationSyntax catchDeclaration => catchDeclaration.Identifier.ValueText,
+            FromClauseSyntax from => from.Identifier.ValueText,
+            _ => null,
+        };
+
+    private static bool IsSimpleNameUse(SyntaxNode node, out string name)
+    {
+        name = string.Empty;
+
+        // "other.x", "other?.x" and "x: value" never bind to a local named x.
+        if (
+            node is not SimpleNameSyntax simpleName
+            || node.Parent is NameColonSyntax or MemberBindingExpressionSyntax
+            || node.Parent is MemberAccessExpressionSyntax access && access.Name == node
+        )
+        {
+            return false;
+        }
+
+        name = simpleName.Identifier.ValueText;
+        return true;
     }
 
     private static async Task<Document> RemoveTryCatchAsync(

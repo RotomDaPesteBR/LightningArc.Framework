@@ -29,6 +29,11 @@ return GetUser(id); // unhandled exceptions reach ResultExceptionHandler
 
 Removes the try/catch and splices the `try` body statements in order, preserving leading trivia/comments and re-formatting indentation.
 
+The fix is not offered (the warning stays) when splicing would break or change the code:
+
+- the `try` is not a direct child of a block (e.g. `if (flag) try { … }`, a `case` section, or a top-level statement);
+- a name the `try` body declares in its own scope (local, `out var`, pattern variable, `foreach` variable, local function) is also declared elsewhere in the enclosing block, or used there to mean something else (such as a field).
+
 ## Suppression
 
 ```csharp
@@ -47,7 +52,7 @@ Suppress — don't restructure — when the try/catch provides per-item fault is
 
 ## Scope & limitations
 
-The rule is **only active in compilations that reference `LightningArc.Results.AspNetCore.ResultExceptionHandler`** (resolved by fully-qualified metadata name). Non-web apps, background services, and library code below the web layer are therefore silent by design. The shape must be exact: exactly one catch, a broad `System.Exception` (or no) declaration, and exactly one statement in the catch block returning an `Error`/`Result`-typed expression (a factory in the `LightningArc.Results` namespace, or any other `Error`/`Result`-typed expression such as a cached variable). Narrow catches (`catch (SqlException)`), multi-statement catch bodies, and logging inside the catch (`return LogAndReturn(ex)`) do not trigger it.
+The rule is **only active in compilations that reference `LightningArc.Results.AspNetCore.ResultExceptionHandler`** (resolved by fully-qualified metadata name). Non-web apps, background services, and library code below the web layer are therefore silent by design. The shape must be exact: exactly one catch, no `finally`, no `when` filter, a broad `System.Exception` (or no) declaration, and exactly one statement in the catch block returning an `Error`/`Result`-typed expression (a factory in the `LightningArc.Results` namespace, or any other `Error`/`Result`-typed expression such as a cached variable). A `try` with a `finally` block, a filtered catch (`catch (Exception ex) when (…)`), narrow catches (`catch (SqlException)`), multi-statement catch bodies, and logging inside the catch (`return LogAndReturn(ex)`) do not trigger it.
 
 ## Related
 
