@@ -233,6 +233,8 @@ public class MinimalApiResultMappingTests
             {
                 static Task<Result> GetAsync() => Task.FromResult(Result.Success());
 
+                static Result Get() => Result.Success();
+
                 void Main(IEndpointRouteBuilder app)
                 {
                     app.MapGet("/t", {{lambda}});
@@ -390,6 +392,126 @@ public class MinimalApiResultMappingTests
         var (_, action) = await GetActionAsync(source);
 
         await Assert.That(action).IsNull();
+    }
+
+    private static Task<System.Collections.Generic.IReadOnlyList<string>> OfferedKeysAsync(
+        string source
+    ) =>
+        CodeFixProbe.GetOfferedKeysAsync<
+            MinimalApiResultMappingAnalyzer,
+            MinimalApiResultMappingCodeFixProvider
+        >(source);
+
+    private static Task VerifyNoDiagnosticAsync(string code) =>
+        AnalyzerVerifier<MinimalApiResultMappingAnalyzer>.VerifyAnalyzerAsync(code);
+
+    [Test]
+    public async Task Task_Result_Lambda_Reports() =>
+        await AnalyzerVerifier<MinimalApiResultMappingAnalyzer>.VerifyAnalyzerAsync(
+            Handler(Usings, "[|() => GetAsync()|]")
+        );
+
+    [Test]
+    [Arguments("[|() => GetAsync()|]", "async () => (await GetAsync()).ToEndpointResult()")]
+    [Arguments(
+        "[|() => { return GetAsync(); }|]",
+        "async () => { return (await GetAsync()).ToEndpointResult(); }"
+    )]
+    [Arguments(
+        "[|(int id) => GetAsync()|]",
+        "async (int id) => (await GetAsync()).ToEndpointResult()"
+    )]
+    [Arguments(
+        "[|static () => GetAsync()|]",
+        "static async () => (await GetAsync()).ToEndpointResult()"
+    )]
+    [Arguments(
+        "[|() => new ValueTask<Result>(Result.Success())|]",
+        "async () => (await new ValueTask<Result>(Result.Success())).ToEndpointResult()"
+    )]
+    [Arguments(
+        "[|() => Task.FromResult(Result.Success(1))|]",
+        "async () => (await Task.FromResult(Result.Success(1))).ToEndpointResult()"
+    )]
+    [Arguments(
+        "[|(bool f) => f ? GetAsync() : GetAsync()|]",
+        "async (bool f) => (await (f ? GetAsync() : GetAsync())).ToEndpointResult()"
+    )]
+    [Arguments(
+        "[|(bool f) => { if (f) { return GetAsync(); } return GetAsync(); }|]",
+        "async (bool f) => { if (f) { return (await GetAsync()).ToEndpointResult(); } return (await GetAsync()).ToEndpointResult(); }"
+    )]
+    [Arguments(
+        "[|async () => { return await GetAsync(); }|]",
+        "async () => { return (await GetAsync()).ToEndpointResult(); }"
+    )]
+    [Arguments(
+        "[|() => { return Result.Success(); }|]",
+        "() => { return Result.Success().ToEndpointResult(); }"
+    )]
+    public async Task Task_Result_Fix(string lambda, string fixedLambda) =>
+        await VerifyFixAsync(Handler(Usings, lambda), Handler(Usings, fixedLambda));
+
+    [Test]
+    public async Task FixAll_Adds_Async_To_Each_Multiline_Lambda() =>
+        await VerifyFixAsync(
+            Handler(Usings, "[|() => GetAsync()|]);\n        app.MapGet(\"/b\",\n            [|() => GetAsync()|]"),
+            Handler(Usings, "async () => (await GetAsync()).ToEndpointResult());\n        app.MapGet(\"/b\",\n            async () => (await GetAsync()).ToEndpointResult()")
+        );
+
+    [Test]
+    [Arguments("[|() => { try { return GetAsync(); } finally { } }|]")]
+    [Arguments(
+        "[|() => { using var s = new System.IO.MemoryStream(); return GetAsync(); }|]"
+    )]
+    [Arguments(
+        "[|() => { using (new System.IO.MemoryStream()) { return GetAsync(); } }|]"
+    )]
+    [Arguments("[|() => { lock (new object()) { return GetAsync(); } }|]")]
+    [Arguments("[|(ref int i) => GetAsync()|]")]
+    [Arguments("(System.Func<Task<Result>>)([|() => GetAsync()|])")]
+    [Arguments("[|async (Microsoft.AspNetCore.Http.HttpContext c) => c.Response.HasStarted ? Result.Success() : await GetAsync()|]")]
+    public async Task Task_Result_Fix_Not_Offered(string lambda) =>
+        await Assert.That(await OfferedKeysAsync(Handler(Usings, lambda))).IsEmpty();
+
+    // The RequestDelegate overload discards the returned task, so nothing is serialized.
+    [Test]
+    [Arguments("(Microsoft.AspNetCore.Http.HttpContext c) => GetAsync()")]
+    [Arguments("async (Microsoft.AspNetCore.Http.HttpContext c) => await GetAsync()")]
+    public async Task RequestDelegate_Handler_Does_Not_Report(string lambda) =>
+        await VerifyNoDiagnosticAsync(Handler(Usings, lambda));
+
+    [Test]
+    public async Task Lambda_Nested_In_Handler_Body_Does_Not_Report() =>
+        await VerifyNoDiagnosticAsync(
+            Handler(
+                Usings,
+                "() => { System.Func<Result> f = () => Result.Success(); return f().ToEndpointResult(); }"
+            )
+        );
+
+    [Test]
+    [Arguments("[|Get|]")]
+    [Arguments("[|GetAsync|]")]
+    [Arguments("[|Program.Get|]")]
+    public async Task Method_Group_Reports_Without_Fix(string handler)
+    {
+        string code = Handler(Usings, handler);
+
+        await AnalyzerVerifier<MinimalApiResultMappingAnalyzer>.VerifyAnalyzerAsync(code);
+        await Assert.That(await OfferedKeysAsync(code)).IsEmpty();
+    }
+
+    [Test]
+    public async Task Method_Group_Inside_A_Lambda_Does_Not_Rewrite_The_Outer_Lambda()
+    {
+        string code = Handler(Usings, "Get")
+            .Replace(
+                "app.MapGet(\"/t\", Get);",
+                "System.Func<Result> f = () => { app.MapGet(\"/t\", [|Get|]); return Result.Success(); };"
+            );
+
+        await Assert.That(await OfferedKeysAsync(code)).IsEmpty();
     }
 
     private static async Task<string> ApplyFixAsync(string source)

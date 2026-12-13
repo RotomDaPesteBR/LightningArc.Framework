@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using Microsoft.CodeAnalysis;
@@ -10,7 +11,8 @@ namespace LightningArc.Analyzers;
 
 /// <summary>
 /// LARC060 - Detects when a Minimal API endpoint returns a Result or Result of T
-/// without calling .ToEndpointResult(), which leads to default JSON serialization.
+/// (directly or through a task) without calling .ToEndpointResult(), which leads to default
+/// JSON serialization.
 /// </summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public class MinimalApiResultMappingAnalyzer : DiagnosticAnalyzer
@@ -55,6 +57,10 @@ public class MinimalApiResultMappingAnalyzer : DiagnosticAnalyzer
                 nodeContext => AnalyzeLambda(nodeContext, recognizer),
                 SyntaxKind.ParenthesizedLambdaExpression
             );
+            compilationContext.RegisterSyntaxNodeAction(
+                nodeContext => AnalyzeMethodGroups(nodeContext, recognizer),
+                SyntaxKind.InvocationExpression
+            );
         });
     }
 
@@ -65,72 +71,138 @@ public class MinimalApiResultMappingAnalyzer : DiagnosticAnalyzer
     {
         LambdaExpressionSyntax lambda = (LambdaExpressionSyntax)context.Node;
 
-        // Is this lambda an argument to a MapXxx method?
-        var argument = lambda.Ancestors().OfType<ArgumentSyntax>().FirstOrDefault();
-        if (argument == null)
+        // Is this lambda an argument to a MapXxx method? A lambda declared inside another
+        // lambda or a statement of the handler is not the handler itself.
+        var argument = lambda
+            .Ancestors()
+            .TakeWhile(a => a is not (StatementSyntax or AnonymousFunctionExpressionSyntax))
+            .OfType<ArgumentSyntax>()
+            .FirstOrDefault();
+        if (argument?.Parent?.Parent is not InvocationExpressionSyntax invocation)
         {
             return;
         }
 
-        var invocation = argument.Ancestors().OfType<InvocationExpressionSyntax>().FirstOrDefault();
-        if (invocation == null)
+        if (!IsMapInvocation(context, invocation))
         {
             return;
         }
 
+        ITypeSymbol? delegateReturnType =
+            context.SemanticModel.GetTypeInfo(lambda, context.CancellationToken).ConvertedType
+                is INamedTypeSymbol { DelegateInvokeMethod: { } invoke }
+                ? invoke.ReturnType
+                : null;
+
+        // A void or non-generic Task delegate (e.g. RequestDelegate) discards the value.
+        if (delegateReturnType != null && IsDiscarding(delegateReturnType))
+        {
+            return;
+        }
+
+        // But NOT if it's already an EndpointResult or IResult
         if (
-            context.SemanticModel.GetSymbolInfo(invocation, context.CancellationToken).Symbol
-                is not IMethodSymbol symbol
-            || !IsMapMethod(symbol)
+            delegateReturnType != null
+            && IsHttpResultType(ResultTypeRecognizer.UnwrapTask(delegateReturnType)!)
         )
         {
             return;
         }
 
-        // 1. Try Semantic approach (Best)
-        var typeInfo = context.SemanticModel.GetTypeInfo(lambda);
-        ITypeSymbol? returnType = null;
-        if (
-            typeInfo.ConvertedType is INamedTypeSymbol delegateType
-            && delegateType.DelegateInvokeMethod != null
-        )
+        ITypeSymbol? lambdaReturnType = (
+            context.SemanticModel.GetSymbolInfo(lambda, context.CancellationToken).Symbol
+                as IMethodSymbol
+        )?.ReturnType;
+
+        bool isResultReturn =
+            IsResultOrTaskOfResult(recognizer, delegateReturnType)
+            || IsResultOrTaskOfResult(recognizer, lambdaReturnType);
+
+        // Fallback: check the expression directly.
+        if (!isResultReturn && lambda.ExpressionBody != null)
         {
-            returnType = delegateType.DelegateInvokeMethod.ReturnType;
+            ITypeSymbol? bodyType = context
+                .SemanticModel.GetTypeInfo(lambda.ExpressionBody, context.CancellationToken)
+                .Type;
+
+            // An async lambda returning a task yields a nested task, not a Result.
+            isResultReturn = lambda.AsyncKeyword.IsKind(SyntaxKind.None)
+                ? IsResultOrTaskOfResult(recognizer, bodyType)
+                : recognizer.IsResultType(bodyType);
         }
 
-        // 2. Try Syntax approach (Fallback for tests/complex inference)
-        bool isResultReturn = false;
-        if (returnType != null && recognizer.IsResultType(returnType))
+        // Check syntax for .ToEndpointResult() call as a final guard
+        if (isResultReturn && !lambda.ToString().Contains(".ToEndpointResult("))
         {
-            isResultReturn = true;
-        }
-        else if (lambda.ExpressionBody != null)
-        {
-            // If it's => Result.Success(), check the expression directly
-            var bodyType = context.SemanticModel.GetTypeInfo(lambda.ExpressionBody).Type;
-            if (bodyType != null && recognizer.IsResultType(bodyType))
-            {
-                isResultReturn = true;
-            }
-        }
-
-        if (isResultReturn)
-        {
-            // But NOT if it's already an EndpointResult or IResult
-            if (returnType != null && IsHttpResultType(returnType))
-            {
-                return;
-            }
-
-            // Check syntax for .ToEndpointResult() call as a final guard
-            if (lambda.ToString().Contains(".ToEndpointResult("))
-            {
-                return;
-            }
-
             context.ReportDiagnostic(Diagnostic.Create(Rule, lambda.GetLocation()));
         }
     }
+
+    // A method group passed as the handler has no body to rewrite, but serializes the same way.
+    private static void AnalyzeMethodGroups(
+        SyntaxNodeAnalysisContext context,
+        ResultTypeRecognizer recognizer
+    )
+    {
+        InvocationExpressionSyntax invocation = (InvocationExpressionSyntax)context.Node;
+
+        List<ExpressionSyntax> candidates = invocation
+            .ArgumentList.Arguments.Select(a => a.Expression)
+            .Where(e => e is SimpleNameSyntax or MemberAccessExpressionSyntax)
+            .ToList();
+
+        if (candidates.Count == 0 || !IsMapInvocation(context, invocation))
+        {
+            return;
+        }
+
+        foreach (ExpressionSyntax candidate in candidates)
+        {
+            // A method group converted to Delegate is reported as a single candidate rather
+            // than as the symbol.
+            SymbolInfo info = context.SemanticModel.GetSymbolInfo(
+                candidate,
+                context.CancellationToken
+            );
+            ISymbol? symbol =
+                info.Symbol
+                ?? (info.CandidateSymbols.Length == 1 ? info.CandidateSymbols[0] : null);
+
+            if (
+                symbol is not IMethodSymbol method
+                || !IsResultOrTaskOfResult(recognizer, method.ReturnType)
+                || context
+                    .SemanticModel.GetTypeInfo(candidate, context.CancellationToken)
+                    .ConvertedType
+                    is INamedTypeSymbol { DelegateInvokeMethod: { } invoke }
+                    && IsDiscarding(invoke.ReturnType)
+            )
+            {
+                continue;
+            }
+
+            context.ReportDiagnostic(Diagnostic.Create(Rule, candidate.GetLocation()));
+        }
+    }
+
+    private static bool IsResultOrTaskOfResult(
+        ResultTypeRecognizer recognizer,
+        ITypeSymbol? type
+    ) => recognizer.IsResultType(ResultTypeRecognizer.UnwrapTask(type));
+
+    private static bool IsDiscarding(ITypeSymbol returnType) =>
+        returnType.SpecialType == SpecialType.System_Void
+        || returnType.ToDisplayString()
+            is "System.Threading.Tasks.Task"
+                or "System.Threading.Tasks.ValueTask";
+
+    private static bool IsMapInvocation(
+        SyntaxNodeAnalysisContext context,
+        InvocationExpressionSyntax invocation
+    ) =>
+        context.SemanticModel.GetSymbolInfo(invocation, context.CancellationToken).Symbol
+            is IMethodSymbol symbol
+        && IsMapMethod(symbol);
 
     private static bool IsMapMethod(IMethodSymbol symbol)
     {

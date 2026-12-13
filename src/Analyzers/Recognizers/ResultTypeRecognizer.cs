@@ -86,6 +86,16 @@ internal readonly struct ResultTypeRecognizer(
         AggregateErrorType != null
         && SymbolEqualityComparer.Default.Equals(candidate, AggregateErrorType);
 
+    /// <summary>
+    /// Returns <c>X</c> for a <c>Task&lt;X&gt;</c> or <c>ValueTask&lt;X&gt;</c>, and
+    /// <paramref name="type"/> itself otherwise.
+    /// </summary>
+    public static ITypeSymbol? UnwrapTask(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { Name: "Task" or "ValueTask", TypeArguments.Length: 1 } task
+        && task.ContainingNamespace.ToDisplayString() == "System.Threading.Tasks"
+            ? task.TypeArguments[0]
+            : type;
+
     private static bool WalksTo(ITypeSymbol? candidate, INamedTypeSymbol target)
     {
         for (ITypeSymbol? current = candidate; current != null; current = current.BaseType)

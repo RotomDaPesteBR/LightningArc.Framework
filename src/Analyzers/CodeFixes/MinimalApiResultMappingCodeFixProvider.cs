@@ -8,7 +8,6 @@ using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Editing;
 using Microsoft.CodeAnalysis.Formatting;
 using Microsoft.CodeAnalysis.Text;
 using static Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
@@ -19,7 +18,8 @@ namespace LightningArc.Analyzers.CodeFixes;
 /// Code fix for LARC060 - appends <c>.ToEndpointResult()</c> to the lambda's
 /// returned expression. Expression-bodied lambdas need a single edit; block-bodied
 /// lambdas get one edit per <c>return</c> (all applied by the same action). The extension's
-/// namespace is imported when needed, and the fix is withheld when it would not compile.
+/// namespace is imported when needed. Task-returning targets are awaited, which makes the
+/// lambda <c>async</c>. The fix is withheld when it would not compile or would change behavior.
 /// </summary>
 [ExportCodeFixProvider(
     LanguageNames.CSharp,
@@ -53,9 +53,14 @@ public class MinimalApiResultMappingCodeFixProvider : CodeFixProvider
         TextSpan diagnosticSpan = context.Diagnostics[0].Location.SourceSpan;
         SyntaxNode? node = root.FindNode(diagnosticSpan, getInnermostNodeForTie: true);
 
-        LambdaExpressionSyntax? lambda =
-            node as LambdaExpressionSyntax
-            ?? node?.AncestorsAndSelf().OfType<LambdaExpressionSyntax>().FirstOrDefault();
+        // A method-group diagnostic may sit inside an unrelated lambda, so the span must match.
+        LambdaExpressionSyntax? lambda = node
+            ?.DescendantNodesAndSelf()
+            .OfType<LambdaExpressionSyntax>()
+            .FirstOrDefault(l => l.Span == diagnosticSpan)
+            ?? node?.AncestorsAndSelf()
+                .OfType<LambdaExpressionSyntax>()
+                .FirstOrDefault(l => l.Span == diagnosticSpan);
 
         SemanticModel? model = await context
             .Document.GetSemanticModelAsync(context.CancellationToken)
@@ -83,11 +88,25 @@ public class MinimalApiResultMappingCodeFixProvider : CodeFixProvider
             return;
         }
 
+        if (
+            !await StaysValidAsync(
+                    context.Document,
+                    lambda,
+                    targets,
+                    needsUsing,
+                    context.CancellationToken
+                )
+                .ConfigureAwait(false)
+        )
+        {
+            return;
+        }
+
         context.RegisterCodeFix(
             CodeAction.Create(
                 title: _title,
                 createChangedDocument: c =>
-                    AppendToExpressionsAsync(context.Document, targets, needsUsing, c),
+                    RewriteAsync(context.Document, lambda, targets, needsUsing, c),
                 equivalenceKey: nameof(MinimalApiResultMappingCodeFixProvider)
             ),
             context.Diagnostics[0]
@@ -129,8 +148,8 @@ public class MinimalApiResultMappingCodeFixProvider : CodeFixProvider
 
     /// <summary>
     /// Whether mapping every target still compiles: the lambda's return type must not be
-    /// fixed to a Result, and all targets must be of one and the same Result type (mixed
-    /// types would map to endpoint results without a common return type).
+    /// fixed to a Result, and all targets must be of one and the same Result type, or task of
+    /// it (mixed types would map to endpoint results without a common return type).
     /// </summary>
     private static bool CanRewrite(
         SemanticModel model,
@@ -149,11 +168,7 @@ public class MinimalApiResultMappingCodeFixProvider : CodeFixProvider
         if (
             model.GetTypeInfo(lambda, cancellationToken).ConvertedType
                 is INamedTypeSymbol { DelegateInvokeMethod.ReturnType: var returnType }
-            && (
-                recognizer.IsResultType(returnType)
-                || returnType is INamedTypeSymbol { TypeArguments.Length: 1 } wrapper
-                    && recognizer.IsResultType(wrapper.TypeArguments[0])
-            )
+            && recognizer.IsResultType(ResultTypeRecognizer.UnwrapTask(returnType))
         )
         {
             return false;
@@ -161,7 +176,21 @@ public class MinimalApiResultMappingCodeFixProvider : CodeFixProvider
 
         ITypeSymbol? first = model.GetTypeInfo(targets[0], cancellationToken).Type;
 
-        return recognizer.IsResultType(first)
+        bool isAsync = !lambda.AsyncKeyword.IsKind(SyntaxKind.None);
+        ITypeSymbol? value = isAsync ? first : ResultTypeRecognizer.UnwrapTask(first);
+
+        // Awaiting inside these would extend the resource's lifetime or start catching the
+        // task's exceptions, unlike returning the task.
+        if (
+            !isAsync
+            && !SymbolEqualityComparer.Default.Equals(value, first)
+            && HasScopeAroundReturns(lambda)
+        )
+        {
+            return false;
+        }
+
+        return recognizer.IsResultType(value)
             && !targets.Any(IsTargetTyped)
             && targets.All(target =>
                 SymbolEqualityComparer.Default.Equals(
@@ -187,7 +216,7 @@ public class MinimalApiResultMappingCodeFixProvider : CodeFixProvider
         !model
             .LookupSymbols(
                 target.SpanStart,
-                container: model.GetTypeInfo(target).Type,
+                container: ResultTypeRecognizer.UnwrapTask(model.GetTypeInfo(target).Type),
                 name: _methodName,
                 includeReducedExtensionMethods: true
             )
@@ -209,56 +238,181 @@ public class MinimalApiResultMappingCodeFixProvider : CodeFixProvider
                     or MethodDeclarationSyntax
         );
 
-    private static InvocationExpressionSyntax ToEndpointResult(ExpressionSyntax expression) =>
-        InvocationExpression(
+    private static bool HasScopeAroundReturns(LambdaExpressionSyntax lambda) =>
+        lambda
+            .Body.DescendantNodesAndSelf(n => n is not AnonymousFunctionExpressionSyntax)
+            .Any(n =>
+                n is TryStatementSyntax or UsingStatementSyntax
+                || n is LocalDeclarationStatementSyntax local
+                    && !local.UsingKeyword.IsKind(SyntaxKind.None)
+            );
+
+    private static ExpressionSyntax ToEndpointResult(ExpressionSyntax expression, bool await)
+    {
+        ExpressionSyntax value = expression.WithoutTrivia();
+
+        if (await)
+        {
+            // The trailing space keeps the unformatted text valid for the compile check.
+            value = AwaitExpression(
+                Token(SyntaxKind.AwaitKeyword).WithTrailingTrivia(Space),
+                FixerSyntax.ParenthesizeIfNeeded(value)
+            );
+        }
+
+        return InvocationExpression(
             MemberAccessExpression(
                 SyntaxKind.SimpleMemberAccessExpression,
-                FixerSyntax.ParenthesizeIfNeeded(expression.WithoutTrivia()),
+                FixerSyntax.ParenthesizeIfNeeded(value),
                 IdentifierName(_methodName)
             )
         );
+    }
 
-    private static async Task<Document> AppendToExpressionsAsync(
+    private static LambdaExpressionSyntax Rewrite(
+        SemanticModel model,
+        LambdaExpressionSyntax lambda,
+        List<ExpressionSyntax> targets,
+        CancellationToken cancellationToken
+    )
+    {
+        HashSet<ExpressionSyntax> tasks =
+        [
+            .. targets.Where(target =>
+                model.GetTypeInfo(target, cancellationToken).Type is { } type
+                && !SymbolEqualityComparer.Default.Equals(
+                    ResultTypeRecognizer.UnwrapTask(type),
+                    type
+                )
+            ),
+        ];
+
+        LambdaExpressionSyntax rewritten = lambda.ReplaceNodes(
+            targets,
+            (target, _) =>
+                ToEndpointResult(target, tasks.Contains(target))
+                    .WithTriviaFrom(target)
+                    .WithAdditionalAnnotations(Formatter.Annotation)
+        );
+
+        if (tasks.Count > 0 && rewritten.AsyncKeyword.IsKind(SyntaxKind.None))
+        {
+            SyntaxTriviaList leading = rewritten.GetLeadingTrivia();
+            rewritten = rewritten
+                .WithoutLeadingTrivia()
+                .WithAsyncKeyword(Token(SyntaxKind.AsyncKeyword).WithTrailingTrivia(Space));
+            rewritten = rewritten.WithLeadingTrivia(leading);
+        }
+
+        return rewritten;
+    }
+
+    private static async Task<Document> RewriteAsync(
         Document document,
+        LambdaExpressionSyntax lambda,
         List<ExpressionSyntax> targets,
         bool addUsing,
         CancellationToken cancellationToken
     )
     {
-        // DocumentEditor applies all replacements atomically against the
-        // original tree, so several `return`s never go stale on each other
-        // the way sequential ReplaceNode calls would.
-        DocumentEditor? editor = await DocumentEditor
-            .CreateAsync(document, cancellationToken)
-            .ConfigureAwait(false);
+        SemanticModel model = (
+            await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false)
+        )!;
+        SyntaxNode root = (
+            await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false)
+        )!;
 
-        foreach (ExpressionSyntax target in targets)
+        root = root.ReplaceNode(lambda, Rewrite(model, lambda, targets, cancellationToken));
+
+        if (addUsing && root is CompilationUnitSyntax unit)
         {
-            editor.ReplaceNode(
-                target,
-                ToEndpointResult(target)
-                    .WithTriviaFrom(target)
-                    .WithAdditionalAnnotations(Formatter.Annotation)
+            root = UsingDirectives.AddIfMissing(
+                unit,
+                _extensionsNamespace,
+                FixerSyntax.DocumentEndOfLine(unit)
             );
         }
 
-        Document changed = editor.GetChangedDocument();
+        return document.WithSyntaxRoot(root);
+    }
 
-        if (
-            !addUsing
-            || await changed.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false)
-                is not CompilationUnitSyntax root
-        )
+    /// <summary>
+    /// Compiles the rewritten document: no new errors may appear, and the Map call must still
+    /// bind to the same overload (a <c>RequestDelegate</c> one would discard the value).
+    /// </summary>
+    private static async Task<bool> StaysValidAsync(
+        Document document,
+        LambdaExpressionSyntax lambda,
+        List<ExpressionSyntax> targets,
+        bool addUsing,
+        CancellationToken cancellationToken
+    )
+    {
+        SemanticModel model = (
+            await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false)
+        )!;
+        InvocationExpressionSyntax? invocation = lambda
+            .Ancestors()
+            .OfType<InvocationExpressionSyntax>()
+            .FirstOrDefault();
+        SyntaxAnnotation marker = new();
+
+        // The annotation follows the invocation into the changed document.
+        Document marked = document;
+        if (invocation != null)
         {
-            return changed;
+            SyntaxNode root = (
+                await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false)
+            )!;
+            marked = document.WithSyntaxRoot(
+                root.ReplaceNode(invocation, invocation.WithAdditionalAnnotations(marker))
+            );
         }
 
-        return changed.WithSyntaxRoot(
-            UsingDirectives.AddIfMissing(
-                root,
-                _extensionsNamespace,
-                FixerSyntax.DocumentEndOfLine(root)
+        SyntaxNode markedRoot = (
+            await marked.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false)
+        )!;
+        LambdaExpressionSyntax markedLambda = markedRoot
+            .DescendantNodes()
+            .OfType<LambdaExpressionSyntax>()
+            .First(l => l.Span == lambda.Span);
+
+        Document changed = await RewriteAsync(
+                marked,
+                markedLambda,
+                RewriteTargets(markedLambda),
+                addUsing,
+                cancellationToken
             )
-        );
+            .ConfigureAwait(false);
+        SemanticModel changedModel = (
+            await changed.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false)
+        )!;
+
+        if (ErrorCount(changedModel, cancellationToken) > ErrorCount(model, cancellationToken))
+        {
+            return false;
+        }
+
+        if (invocation == null)
+        {
+            return true;
+        }
+
+        SyntaxNode changedInvocation = (
+            await changed.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false)
+        )!
+            .GetAnnotatedNodes(marker)
+            .Single();
+
+        return model.GetSymbolInfo(invocation, cancellationToken).Symbol?.ToDisplayString()
+            == changedModel
+                .GetSymbolInfo(changedInvocation, cancellationToken)
+                .Symbol?.ToDisplayString();
     }
+
+    private static int ErrorCount(SemanticModel model, CancellationToken cancellationToken) =>
+        model
+            .GetDiagnostics(cancellationToken: cancellationToken)
+            .Count(d => d.Severity == DiagnosticSeverity.Error);
 }
