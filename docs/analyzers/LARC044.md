@@ -55,13 +55,16 @@ The fix is offered only when the acquisition initializes the single variable of 
 
 - the connection is acquired through another instance (`other.GetConnection()`), or the local's type is not a `DbConnection`;
 - the local is used in a lambda, anonymous method, local function or query;
-- the connection, or something that may hold it (a command, reader, task, lazy sequence, wrapper object), is returned, yielded or stored outside the following statements;
-- a call returning a `Task` or `ValueTask` that involves the connection is not awaited;
+- the following statements write the local (assignment, `ref` or `out`);
+- the connection, or something that may hold it, is returned or yielded. "May hold it" covers commands, readers, other disposables, lazy sequences, interfaces, delegates, `object`, new objects given the connection, and classes whose constructors, fields or properties take or expose a connection, command, reader or transaction;
+- such a value is stored outside the following statements. Assigning it to a local declared there, or to a member of one (`cmd.Connection = conn`, `new SqlCommand { Connection = conn }`), is allowed, and that local is then checked too, as are pattern and `foreach` variables;
+- such a value is passed to a method on a field, property or parameter, to `Add`, `AddRange`, `Enqueue`, `Push`, `Insert`, `TryAdd` or a `Set*` method, or to a call that also has `ref`/`out` arguments;
+- a task involving the connection is not consumed where it is created (`await`, `.Result`, `.Wait()` or `.GetAwaiter().GetResult()`), including a task stored in a local and awaited later;
 - the following statements already call `ReleaseConnection` on the local (it would run twice);
 - a local function or label among the following statements is referenced from before them;
 - preprocessor directives follow the declaration, or the existing `finally` never completes.
 
-The escape check is a conservative heuristic, not data-flow analysis. It does not see a connection handed to a method that keeps it (`cache.Add(conn)`, `out` arguments, a task passed to `tasks.Add(...)`), so review the result in those cases. It can also withhold the fix for code that is safe, for example when returning a value typed `object`, an interface or a type parameter.
+The escape check is a conservative heuristic, not data-flow analysis. Other code that receives the connection and keeps it is not detected: `Register(conn)`, a method on a local object such as `registry.Register(conn)`, or a wrapper that stores it only as `object`. Review the result in those cases. It can also withhold the fix for code that is safe, for example when returning a value typed `object`, an interface or a type parameter.
 
 ## Suppression
 

@@ -82,7 +82,7 @@ public class MissingReleaseConnectionCodeFixProvider : CodeFixProvider
             CodeAction.Create(
                 title: _title,
                 createChangedDocument: c =>
-                    ReleaseInFinallyAsync(context.Document, declaration, local.Name, c),
+                    ReleaseInFinallyAsync(context.Document, declaration, c),
                 equivalenceKey: _equivalenceKey
             ),
             context.Diagnostics[0]
@@ -131,7 +131,7 @@ public class MissingReleaseConnectionCodeFixProvider : CodeFixProvider
             && model.AnalyzeControlFlow(existing.Block)
                 is not { Succeeded: true, EndPointIsReachable: true }
         )
-        && !ConnectionMayOutliveBlock(following, local, model);
+        && !ConnectionEscape.MayOutlive(following, local, model);
 
     // Also rejects a local whose type cannot be passed to ReleaseConnection.
     private static bool BindsToRepositoryRelease(
@@ -192,192 +192,21 @@ public class MissingReleaseConnectionCodeFixProvider : CodeFixProvider
             .OfType<InvocationExpressionSyntax>()
             .Any(call =>
                 model.GetSymbolInfo(call).Symbol is { Name: "ReleaseConnection" }
-                && call.ArgumentList.Arguments.Any(a => References(a, [local], model))
-            );
-
-    /// <summary>
-    /// Determines whether the connection, or something created from it, is captured, returned,
-    /// stored outside the block or left running, so releasing it here could break its user.
-    /// </summary>
-    private static bool ConnectionMayOutliveBlock(
-        List<StatementSyntax> following,
-        ILocalSymbol local,
-        SemanticModel model
-    )
-    {
-        // The connection and the locals that may hold on to it.
-        HashSet<ISymbol> tracked = new(SymbolEqualityComparer.Default) { local };
-        SyntaxNode[] nodes = [.. following.SelectMany(s => s.DescendantNodesAndSelf())];
-
-        int count;
-        do
-        {
-            count = tracked.Count;
-
-            foreach (SyntaxNode node in nodes)
-            {
-                switch (node)
-                {
-                    case AnonymousFunctionExpressionSyntax
-                        or LocalFunctionStatementSyntax
-                        or QueryExpressionSyntax when References(node, tracked, model):
-                        return true;
-
-                    case ReturnStatementSyntax { Expression: { } returned }
-                        when Carries(returned, tracked, model):
-                        return true;
-
-                    case YieldStatementSyntax { Expression: { } yielded }
-                        when Carries(yielded, tracked, model):
-                        return true;
-
-                    case VariableDeclaratorSyntax { Initializer.Value: { } value } declarator
-                        when Carries(value, tracked, model)
-                            && model.GetDeclaredSymbol(declarator) is { } declared:
-                        tracked.Add(declared);
-                        break;
-
-                    case AssignmentExpressionSyntax assignment
-                        when Carries(assignment.Right, tracked, model):
-                        if (
-                            model.GetSymbolInfo(assignment.Left).Symbol is not ILocalSymbol target
-                            || !IsDeclaredIn(target, following, local)
+                && call.ArgumentList.Arguments.Any(a =>
+                    a.DescendantNodesAndSelf()
+                        .OfType<IdentifierNameSyntax>()
+                        .Any(id =>
+                            SymbolEqualityComparer.Default.Equals(
+                                model.GetSymbolInfo(id).Symbol,
+                                local
+                            )
                         )
-                        {
-                            return true;
-                        }
-
-                        tracked.Add(target);
-                        break;
-
-                    // A task that is not awaited may still be using the connection.
-                    case ExpressionStatementSyntax { Expression: InvocationExpressionSyntax call }
-                        when IsTask(model.GetTypeInfo(call).Type)
-                            && References(call, tracked, model):
-                        return true;
-                }
-            }
-        } while (tracked.Count != count);
-
-        return false;
-    }
-
-    private static bool IsDeclaredIn(
-        ILocalSymbol target,
-        List<StatementSyntax> following,
-        ILocalSymbol connection
-    ) =>
-        SymbolEqualityComparer.Default.Equals(target, connection)
-        || target.DeclaringSyntaxReferences.Any(r =>
-            following.Any(s => s.Span.Contains(r.Span))
-        );
-
-    private static bool References(
-        SyntaxNode node,
-        ICollection<ISymbol> tracked,
-        SemanticModel model
-    ) =>
-        node.DescendantNodesAndSelf(n => !WrapSafety.IsNameof(n))
-            .OfType<IdentifierNameSyntax>()
-            .Any(id =>
-                model.GetSymbolInfo(id).Symbol is { } symbol && tracked.Contains(symbol)
+                )
             );
-
-    // True when the value of 'expression' may still need the connection after the block ends.
-    private static bool Carries(
-        ExpressionSyntax expression,
-        ICollection<ISymbol> tracked,
-        SemanticModel model
-    ) =>
-        References(expression, tracked, model)
-        && (
-            Holds(expression, tracked, model)
-            || TypeCarries(model.GetTypeInfo(expression).Type, depth: 0)
-        );
-
-    // True when the value is a tracked local itself, or a new object given one directly.
-    private static bool Holds(
-        SyntaxNode node,
-        ICollection<ISymbol> tracked,
-        SemanticModel model
-    ) =>
-        node switch
-        {
-            IdentifierNameSyntax => model.GetSymbolInfo(node).Symbol is { } symbol
-                && tracked.Contains(symbol),
-            ParenthesizedExpressionSyntax
-            or CastExpressionSyntax
-            or PostfixUnaryExpressionSyntax
-            or ConditionalExpressionSyntax
-            or BinaryExpressionSyntax
-            or BaseObjectCreationExpressionSyntax
-            or AnonymousObjectCreationExpressionSyntax
-            or ArrayCreationExpressionSyntax
-            or ImplicitArrayCreationExpressionSyntax
-            or TupleExpressionSyntax
-            or ArgumentListSyntax
-            or ArgumentSyntax
-            or InitializerExpressionSyntax
-            or AnonymousObjectMemberDeclaratorSyntax
-            or AssignmentExpressionSyntax => node
-                .ChildNodes()
-                .Any(child => Holds(child, tracked, model)),
-            // C# 12 collection expressions and their elements.
-            _ when node.Kind().ToString() is "CollectionExpression" or "ExpressionElement" => node
-                .ChildNodes()
-                .Any(child => Holds(child, tracked, model)),
-            _ => false,
-        };
-
-    private static bool TypeCarries(ITypeSymbol? type, int depth)
-    {
-        if (type == null || depth > 3)
-        {
-            return true;
-        }
-
-        if (
-            type.TypeKind == TypeKind.Enum
-            || type.SpecialType
-                is >= SpecialType.System_Boolean
-                    and <= SpecialType.System_String
-                    or SpecialType.System_DateTime
-        )
-        {
-            return false;
-        }
-
-        if (
-            type.SpecialType == SpecialType.System_Object
-            || type.TypeKind
-                is TypeKind.Interface
-                    or TypeKind.Delegate
-                    or TypeKind.Dynamic
-                    or TypeKind.TypeParameter
-                    or TypeKind.Error
-            || IsTask(type)
-            || type.AllInterfaces.Any(i => i.Name is "IDisposable" or "IAsyncDisposable")
-        )
-        {
-            return true;
-        }
-
-        return type switch
-        {
-            IArrayTypeSymbol array => TypeCarries(array.ElementType, depth + 1),
-            INamedTypeSymbol named => named.TypeArguments.Any(a => TypeCarries(a, depth + 1)),
-            _ => true,
-        };
-    }
-
-    private static bool IsTask(ITypeSymbol? type) =>
-        type is { Name: "Task" or "ValueTask" }
-        && type.ContainingNamespace.ToDisplayString() == "System.Threading.Tasks";
 
     private static async Task<Document> ReleaseInFinallyAsync(
         Document document,
         LocalDeclarationStatementSyntax declaration,
-        string name,
         CancellationToken cancellationToken
     )
     {

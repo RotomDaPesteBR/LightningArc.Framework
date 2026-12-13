@@ -803,4 +803,160 @@ public class MissingReleaseConnectionTests
 
         await Assert.That(keys).IsEmpty();
     }
+
+    // Members shared by the fixtures below.
+    private const string Support = """
+        class Cache
+        {
+            public void Store(object o) { }
+        }
+
+        class Cmd : System.IDisposable
+        {
+            public Cmd() { }
+            public Cmd(string sql, DbConnection c) => Connection = c;
+            public DbConnection? Connection { get; set; }
+            public int ExecuteNonQuery() => 0;
+            public void Dispose() { }
+        }
+
+        class Wrapper
+        {
+            private readonly DbConnection _c;
+            public Wrapper(DbConnection c) => _c = c;
+            public string Name => _c.Database;
+        }
+
+        static class Helper
+        {
+            public static void Run(DbConnection c) { }
+            public static Wrapper Wrap(DbConnection c) => new(c);
+            public static void Swap(ref DbConnection c) { }
+            public static void Make(DbConnection c, out int n) => n = 0;
+        }
+
+        private readonly Cache _cache = new();
+        private Cache Shared { get; } = new();
+        private DbConnection _shared = null!;
+        private Cmd _command = new();
+
+
+        """;
+
+    private static Task<IReadOnlyList<string>> OfferedKeysWithSupportAsync(string member) =>
+        CodeFixProbe.GetOfferedKeysAsync<
+            MissingReleaseConnectionAnalyzer,
+            MissingReleaseConnectionCodeFixProvider
+        >(
+            Repository(Support + member)
+                + " static class Ext { public static void Ping(this DbConnection c, string s) { } }"
+        );
+
+    [Test]
+    // In-flight tasks.
+    [Arguments(
+        "void M() { var t = new System.Collections.Generic.List<Task>(); var c = [|GetConnection()|]; t.Add(c.OpenAsync()); }"
+    )]
+    [Arguments("void M() { var c = [|GetConnection()|]; var t = c.OpenAsync(); Log(); }")]
+    [Arguments("void M() { var c = [|GetConnection()|]; c?.OpenAsync(); }")]
+    [Arguments("void M() { var c = [|GetConnection()|]; c.OpenAsync().ConfigureAwait(false); }")]
+    [Arguments("void M() { var c = [|GetConnection()|]; Task.WhenAny(c.OpenAsync()).Wait(); }")]
+    // Calls that may keep the value.
+    [Arguments("void M() { var c = [|GetConnection()|]; _cache.Store(c); }")]
+    [Arguments("void M() { var c = [|GetConnection()|]; this._cache?.Store(c); }")]
+    [Arguments("void M() { var c = [|GetConnection()|]; Shared.Store(c.CreateCommand()); }")]
+    [Arguments("void M(Cache cache) { var c = [|GetConnection()|]; cache.Store(c); }")]
+    [Arguments(
+        "void M() { var l = new System.Collections.Generic.List<DbConnection>(); var c = [|GetConnection()|]; l.Add(c); }"
+    )]
+    [Arguments(
+        "object M() { var c = [|GetConnection()|]; var l = new System.Collections.Generic.List<DbConnection>(); l.Add(c); return l; }"
+    )]
+    [Arguments(
+        "void M() { var l = new System.Collections.Generic.List<DbConnection>(); var c = [|GetConnection()|]; l.AddRange(new[] { c }); }"
+    )]
+    [Arguments(
+        "void M() { var q = new System.Collections.Generic.Queue<DbConnection>(); var c = [|GetConnection()|]; q.Enqueue(c); }"
+    )]
+    [Arguments(
+        "void M() { var q = new System.Collections.Generic.Stack<DbConnection>(); var c = [|GetConnection()|]; q.Push(c); }"
+    )]
+    [Arguments(
+        "void M() { var l = new System.Collections.Generic.List<DbConnection>(); var c = [|GetConnection()|]; l.Insert(0, c); }"
+    )]
+    [Arguments(
+        "void M() { var d = new System.Collections.Generic.Dictionary<int, DbConnection>(); var c = [|GetConnection()|]; d.TryAdd(0, c); }"
+    )]
+    [Arguments(
+        "void M() { var a = new System.Collections.Generic.List<DbConnection> { null! }; var c = [|GetConnection()|]; SetCurrent(c); } void SetCurrent(DbConnection c) { }"
+    )]
+    [Arguments("void M() { var c = [|GetConnection()|]; Helper.Make(c, out var n); }")]
+    // Aliases introduced by patterns and foreach.
+    [Arguments(
+        "DbCommand? M() { var c = [|GetConnection()|]; if (c.CreateCommand() is { } x) return x; return null; }"
+    )]
+    [Arguments(
+        "DbCommand? M() { var c = [|GetConnection()|]; if (c.CreateCommand() is var x) return x; return null; }"
+    )]
+    [Arguments(
+        "DbConnection? M() { var c = [|GetConnection()|]; foreach (var x in new[] { c }) return x; return null; }"
+    )]
+    [Arguments(
+        "DbCommand? M() { var c = [|GetConnection()|]; switch (c.CreateCommand()) { case { } x: return x; } return null; }"
+    )]
+    // Wrappers.
+    [Arguments("object M() { var c = [|GetConnection()|]; return Helper.Wrap(c); }")]
+    // Reassignment.
+    [Arguments("void M() { var c = [|GetConnection()|]; Use(c); c = _shared; }")]
+    [Arguments("void M() { var c = [|GetConnection()|]; Use(c); c = null!; }")]
+    [Arguments("void M() { var c = [|GetConnection()|]; Helper.Swap(ref c); }")]
+    // Member assignments on objects that are not local to the wrapped statements.
+    [Arguments("void M() { var c = [|GetConnection()|]; _command.Connection = c; }")]
+    [Arguments("void M() { var x = new Cmd(); var c = [|GetConnection()|]; x.Connection = c; }")]
+    [Arguments(
+        "object M() { var c = [|GetConnection()|]; var x = new Cmd(); x.Connection = c; return x; }"
+    )]
+    [Arguments("void M() { var c = [|GetConnection()|]; _command = new Cmd { Connection = c }; }")]
+    [Arguments(
+        "void M() { var c = [|GetConnection()|]; System.GC.KeepAlive(new Cmd { Connection = c }); }"
+    )]
+    public async Task Not_Offered_When_Connection_May_Still_Be_Used(string member)
+    {
+        IReadOnlyList<string> keys = await OfferedKeysWithSupportAsync(member);
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    [Arguments(
+        "async Task M() { var c = [|GetConnection()|]; await c.OpenAsync(); await c.OpenAsync().ConfigureAwait(false); }"
+    )]
+    [Arguments(
+        "void M() { var c = [|GetConnection()|]; c.OpenAsync().Wait(); c.OpenAsync().GetAwaiter().GetResult(); c.OpenAsync().ConfigureAwait(false).GetAwaiter().GetResult(); }"
+    )]
+    [Arguments(
+        "void M() { var c = [|GetConnection()|]; var n = c.CreateCommand().ExecuteScalarAsync().Result; }"
+    )]
+    [Arguments(
+        "void M() { var c = [|GetConnection()|]; Use(c); this.Use(c); Helper.Run(c); c.Ping(\"x\"); }"
+    )]
+    [Arguments("void M() { var c = [|GetConnection()|]; _cache.Store(c.Database); }")]
+    [Arguments(
+        "void M() { var c = [|GetConnection()|]; using var x = c.CreateCommand(); x.Connection = c; x.ExecuteNonQuery(); }"
+    )]
+    [Arguments(
+        "void M() { var c = [|GetConnection()|]; using var x = new Cmd { Connection = c }; x.ExecuteNonQuery(); }"
+    )]
+    [Arguments(
+        "void M() { var c = [|GetConnection()|]; Cmd x; x = new Cmd { Connection = c }; x.ExecuteNonQuery(); }"
+    )]
+    [Arguments(
+        "void M() { var c = [|GetConnection()|]; using var x = new Cmd(\"x\", c); x.ExecuteNonQuery(); }"
+    )]
+    public async Task Offered_When_Connection_Is_Done_With_By_The_End(string member)
+    {
+        IReadOnlyList<string> keys = await OfferedKeysWithSupportAsync(member);
+
+        await Assert.That(keys).Contains(Key);
+    }
 }
