@@ -17,9 +17,11 @@ namespace LightningArc.Analyzers.CodeFixes;
 /// Code fix for LARC008 - rewrites <c>errors += e;</c> accumulation inside a loop
 /// into a single-pass batch form: a <c>List&lt;Error&gt;</c> declared before the loop,
 /// <c>Add</c> calls inside it, and one <c>Error.Aggregate(list)</c> assignment after
-/// the loop. Offered only when the accumulator is a nullable local declared outside
-/// the loop and every other reference to it sits after the loop; otherwise no fix is
-/// offered. Fix-All is deliberately disabled: each loop rewrite needs its own review.
+/// the loop. Offered only when the accumulator is an <c>Error?</c> local that starts
+/// out null, is declared outside the loop (but not outside an enclosing loop, lambda
+/// or local function) and every other reference to it sits after the loop; otherwise
+/// no fix is offered. Fix-All is deliberately disabled: each loop rewrite needs its
+/// own review.
 /// </summary>
 [ExportCodeFixProvider(
     LanguageNames.CSharp,
@@ -29,6 +31,7 @@ namespace LightningArc.Analyzers.CodeFixes;
 public class ErrorAccumulationInLoopCodeFixProvider : CodeFixProvider
 {
     private const string _title = "Collect into a list and aggregate once";
+    private const string _listNamespace = "System.Collections.Generic";
 
     public sealed override ImmutableArray<string> FixableDiagnosticIds =>
         [ErrorAccumulationInLoopAnalyzer.DiagnosticId];
@@ -95,8 +98,8 @@ public class ErrorAccumulationInLoopCodeFixProvider : CodeFixProvider
         List<ExpressionStatementSyntax> Accumulations,
         VariableDeclaratorSyntax AccumulatorDeclaration,
         TypeSyntax ErrorType,
-        bool AccumulatorIsNullable,
-        string ListName
+        string ListName,
+        bool NeedsListUsing
     );
 
     private static RewritePlan? TryBuildPlan(
@@ -145,6 +148,7 @@ public class ErrorAccumulationInLoopCodeFixProvider : CodeFixProvider
         if (
             loop.DescendantNodesAndSelf().Contains(declarator)
             || declarator.SpanStart >= loop.SpanStart
+            || MayRunRepeatedly(loop, declarator)
         )
         {
             return null;
@@ -236,19 +240,21 @@ public class ErrorAccumulationInLoopCodeFixProvider : CodeFixProvider
             return null;
         }
 
-        // Derive the Error type spelling from the declaration so aliases and
-        // qualifications keep working; remember nullability for the assignment.
-        if (declarator.Parent is not VariableDeclarationSyntax declaration)
+        // Only `Error? acc;` / `= null` / `= default` can be overwritten by the
+        // aggregate: any other initial value would be lost, and a non-nullable or
+        // derived type cannot receive the `Error?` that `Error.Aggregate` returns.
+        if (
+            declarator.Parent is not VariableDeclarationSyntax
+            {
+                Type: NullableTypeSyntax { ElementType: TypeSyntax errorType },
+            }
+            || local.Type.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)
+                != "LightningArc.Results.Error?"
+            || !StartsAsNull(declarator)
+            || !TryResolveList(semanticModel, loop.SpanStart, out bool needsListUsing)
+        )
         {
             return null;
-        }
-
-        TypeSyntax errorType = declaration.Type;
-        bool isNullable = false;
-        if (errorType is NullableTypeSyntax nullable)
-        {
-            errorType = nullable.ElementType;
-            isNullable = true;
         }
 
         string listName = UniqueName(
@@ -261,9 +267,70 @@ public class ErrorAccumulationInLoopCodeFixProvider : CodeFixProvider
             inLoopAccumulations,
             declarator,
             errorType.WithoutTrivia(),
-            isNullable,
-            listName
+            listName,
+            needsListUsing
         );
+    }
+
+    // An enclosing loop, lambda or local function that does not also redeclare the
+    // accumulator runs the rewritten loop again, and each run would overwrite the
+    // errors of the previous one.
+    private static bool MayRunRepeatedly(
+        StatementSyntax loop,
+        VariableDeclaratorSyntax declarator
+    ) =>
+        loop.Ancestors()
+            .Any(a =>
+                a switch
+                {
+                    ForStatementSyntax f => !f.Statement.Span.Contains(declarator.Span),
+                    CommonForEachStatementSyntax f => !f.Statement.Span.Contains(
+                        declarator.Span
+                    ),
+                    WhileStatementSyntax w => !w.Statement.Span.Contains(declarator.Span),
+                    DoStatementSyntax d => !d.Statement.Span.Contains(declarator.Span),
+                    AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax =>
+                        !a.Span.Contains(declarator.Span),
+                    _ => false,
+                }
+            );
+
+    private static bool StartsAsNull(VariableDeclaratorSyntax declarator) =>
+        declarator.Initializer?.Value
+            is null
+                or DefaultExpressionSyntax
+                or LiteralExpressionSyntax
+                {
+                    RawKind: (int)SyntaxKind.NullLiteralExpression
+                        or (int)SyntaxKind.DefaultLiteralExpression,
+                };
+
+    // Decides how `List<Error>` binds at `position`. Fails when the rewrite could
+    // not name the BCL list there: another generic `List` is visible, or the using
+    // exists only in a scope that does not reach the loop.
+    private static bool TryResolveList(
+        SemanticModel semanticModel,
+        int position,
+        out bool needsUsing
+    )
+    {
+        List<INamedTypeSymbol> candidates = semanticModel
+            .LookupSymbols(position, name: "List")
+            .OfType<INamedTypeSymbol>()
+            .Where(type => type.Arity == 1)
+            .ToList();
+
+        needsUsing = candidates.Count == 0;
+
+        if (!needsUsing)
+        {
+            return candidates.All(type =>
+                type.ContainingNamespace.ToDisplayString() == _listNamespace
+            );
+        }
+
+        return semanticModel.SyntaxTree.GetRoot() is CompilationUnitSyntax root
+            && !UsingDirectives.Exists(root, _listNamespace);
     }
 
     private static bool IsDeferred(StatementSyntax statement, StatementSyntax loop)
@@ -314,22 +381,6 @@ public class ErrorAccumulationInLoopCodeFixProvider : CodeFixProvider
                 .GetLeadingTrivia()
                 .Where(t => t.IsKind(SyntaxKind.WhitespaceTrivia))
         );
-
-    /// <summary>
-    /// The document's newline flavor, sniffed from its first end-of-line
-    /// trivia (LF in test documents, CRLF in real files). Constructed line
-    /// breaks use it so no later formatter pass has a gap to "fix" with a
-    /// platform-default newline.
-    /// </summary>
-    private static SyntaxTrivia DocumentEndOfLine(SyntaxNode root)
-    {
-        string text = root
-            .DescendantTrivia()
-            .FirstOrDefault(t => t.IsKind(SyntaxKind.EndOfLineTrivia))
-            .ToFullString();
-
-        return text == "\r\n" ? CarriageReturnLineFeed : LineFeed;
-    }
 
     private static async Task<Document> ApplyAsync(
         Document document,
@@ -408,7 +459,7 @@ public class ErrorAccumulationInLoopCodeFixProvider : CodeFixProvider
         // token's trailing trivia): leading indent only — the break before us
         // already lives in the previous statement's trailing trivia — plus our
         // own trailing break, since the loop's leading trivia has none.
-        SyntaxTrivia newLine = DocumentEndOfLine(root);
+        SyntaxTrivia newLine = FixerSyntax.DocumentEndOfLine(root);
         SyntaxTriviaList indent = LeadingIndent(loop);
 
         LocalDeclarationStatementSyntax listDeclaration = LocalDeclarationStatement(
@@ -449,14 +500,6 @@ public class ErrorAccumulationInLoopCodeFixProvider : CodeFixProvider
             ArgumentList(SingletonSeparatedList(Argument(listReference)))
         );
 
-        if (!plan.AccumulatorIsNullable)
-        {
-            aggregateCall = PostfixUnaryExpression(
-                SyntaxKind.SuppressNullableWarningExpression,
-                aggregateCall
-            );
-        }
-
         ExpressionStatementSyntax aggregateAssignment = ExpressionStatement(
                 AssignmentExpression(
                     SyntaxKind.SimpleAssignmentExpression,
@@ -475,24 +518,10 @@ public class ErrorAccumulationInLoopCodeFixProvider : CodeFixProvider
 
         newRoot = newRoot.ReplaceNode(block, block.WithStatements(updated));
 
-        // 4. `using System.Collections.Generic;` when the file lacks it.
-        // Same contract: the break before the new directive already lives in
-        // the previous using's trailing trivia, so only a trailing break in
-        // the document's own newline flavor is added.
-        if (
-            newRoot is CompilationUnitSyntax compilationUnit
-            && !compilationUnit.Usings.Any(u =>
-                u.Name?.ToString() == "System.Collections.Generic"
-            )
-        )
+        // 4. `using System.Collections.Generic;` when `List<T>` is not in scope.
+        if (plan.NeedsListUsing && newRoot is CompilationUnitSyntax compilationUnit)
         {
-            UsingDirectiveSyntax listUsing = UsingDirective(
-                ParseName("System.Collections.Generic")
-            ).WithTrailingTrivia(newLine);
-
-            newRoot = compilationUnit.Usings.Count > 0
-                ? compilationUnit.WithUsings(compilationUnit.Usings.Add(listUsing))
-                : compilationUnit.WithUsings(SingletonList(listUsing));
+            newRoot = UsingDirectives.AddIfMissing(compilationUnit, _listNamespace, newLine);
         }
 
         return document.WithSyntaxRoot(newRoot);

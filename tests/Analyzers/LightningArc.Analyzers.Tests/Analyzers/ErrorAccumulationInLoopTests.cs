@@ -433,6 +433,221 @@ public class ErrorAccumulationInLoopTests
         await Assert.That(await CountFixesOfferedAsync(source)).IsEqualTo(0);
     }
 
+    [Test]
+    public async Task Fix_Not_Offered_When_Initializer_Is_Not_Null() =>
+        await AssertNotOfferedAsync(
+            """
+            Error? errors = Error.Validation.MissingField("x");
+            foreach (var e in es) { errors += e; }
+            """
+        );
+
+    [Test]
+    public async Task Fix_Not_Offered_For_NonNullable_Accumulator() =>
+        await AssertNotOfferedAsync(
+            """
+            Error errors = null!;
+            foreach (var e in es) { errors += e; }
+            """
+        );
+
+    [Test]
+    public async Task Fix_Not_Offered_For_Derived_Error_Accumulator() =>
+        await AssertNotOfferedAsync(
+            """
+            AggregateError? errors = null;
+            foreach (var e in es) { errors += e; }
+            """
+        );
+
+    [Test]
+    public async Task Fix_Not_Offered_When_Accumulator_Outlives_An_Outer_Loop() =>
+        await AssertNotOfferedAsync(
+            """
+            Error? errors = null;
+            for (int i = 0; i < 2; i++)
+            {
+                foreach (var e in es) { errors += e; }
+            }
+            """
+        );
+
+    [Test]
+    public async Task Fix_Not_Offered_When_Accumulator_Is_Captured_By_A_Lambda() =>
+        await AssertNotOfferedAsync(
+            """
+            Error? errors = null;
+            System.Action collect = () =>
+            {
+                foreach (var e in es) { errors += e; }
+            };
+            collect();
+            collect();
+            """
+        );
+
+    [Test]
+    public async Task Fix_Not_Offered_When_Accumulator_Is_Captured_By_A_Local_Function() =>
+        await AssertNotOfferedAsync(
+            """
+            Error? errors = null;
+            void Collect()
+            {
+                foreach (var e in es) { errors += e; }
+            }
+            Collect();
+            Collect();
+            """
+        );
+
+    [Test]
+    [Arguments("")]
+    [Arguments(" = default")]
+    [Arguments(" = default(Error)")]
+    public async Task Fix_Offered_For_Empty_Initializer(string initializer)
+    {
+        // Without an initializer the accumulator is only assigned by the loop's `+=`.
+        IReadOnlyList<string> keys = await GetOfferedKeysAsync(
+            $$"""
+            Error? errors{{initializer}};
+            foreach (var e in es) { errors += e; }
+            """
+        );
+
+        await Assert.That(keys.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Fix_Offered_When_Accumulator_Is_Declared_Inside_The_Outer_Loop()
+    {
+        IReadOnlyList<string> keys = await GetOfferedKeysAsync(
+            """
+            for (int i = 0; i < 2; i++)
+            {
+                Error? errors = null;
+                foreach (var e in es) { errors += e; }
+            }
+            """
+        );
+
+        await Assert.That(keys.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Fix_Not_Offered_When_Another_List_Type_Is_Visible()
+    {
+        const string source = """
+            #nullable enable
+            using LightningArc.Results;
+
+            class List<T> { }
+
+            class C
+            {
+                void M(Error[] es)
+                {
+                    Error? errors = null;
+                    foreach (var e in es) { errors += e; }
+                }
+            }
+            """;
+
+        await Assert.That((await ProbeAsync(source)).Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Fix_Not_Offered_When_Collections_Using_Is_Scoped_To_Another_Namespace()
+    {
+        const string source = """
+            #nullable enable
+            using LightningArc.Results;
+
+            namespace A
+            {
+                using System.Collections.Generic;
+            }
+
+            namespace B
+            {
+                class C
+                {
+                    void M(Error[] es)
+                    {
+                        Error? errors = null;
+                        foreach (var e in es) { errors += e; }
+                    }
+                }
+            }
+            """;
+
+        await Assert.That((await ProbeAsync(source)).Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Fix_Does_Not_Add_Using_When_Global_Using_Exists()
+    {
+        const string code = """
+            #nullable enable
+            using LightningArc.Results;
+
+            class C
+            {
+                void M(Error[] es)
+                {
+                    Error? errors = null;
+                    foreach (var e in es) { [|errors += e|]; }
+                }
+            }
+            """;
+
+        const string fixedCode = """
+            #nullable enable
+            using LightningArc.Results;
+
+            class C
+            {
+                void M(Error[] es)
+                {
+                    Error? errors = null;
+                    var errorsList = new List<Error>();
+                    foreach (var e in es) { errorsList.Add(e); }
+                    errors = Error.Aggregate(errorsList);
+                }
+            }
+            """;
+
+        const string globalUsings = "global using System.Collections.Generic;";
+
+        await CodeFixVerifier<
+            ErrorAccumulationInLoopAnalyzer,
+            ErrorAccumulationInLoopCodeFixProvider
+        >.VerifyCodeFixAsync([code, globalUsings], [fixedCode, globalUsings]);
+    }
+
+    private static Task<IReadOnlyList<string>> ProbeAsync(string source) =>
+        CodeFixProbe.GetOfferedKeysAsync<
+            ErrorAccumulationInLoopAnalyzer,
+            ErrorAccumulationInLoopCodeFixProvider
+        >(source);
+
+    private static Task<IReadOnlyList<string>> GetOfferedKeysAsync(string body) =>
+        ProbeAsync(
+            $$"""
+            {{Usings}}
+
+            class C
+            {
+                void M(List<Error> es)
+                {
+                    {{body}}
+                }
+            }
+            """
+        );
+
+    private static async Task AssertNotOfferedAsync(string body) =>
+        await Assert.That((await GetOfferedKeysAsync(body)).Count).IsEqualTo(0);
+
     private static async Task<int> CountFixesOfferedAsync(string source)
     {
         // The diagnostic still fires, but the provider must decline when the

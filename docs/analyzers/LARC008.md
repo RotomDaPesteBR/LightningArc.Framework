@@ -35,7 +35,7 @@ Or use the `ResultAggregator` fluent API (`Check`/`Ensure`/`When`/`CheckAll`/`Wh
 
 ## Code fix
 
-Available. The fix rewrites the loop into the single-pass batch form — a `List<Error>` declared before the loop, `Add` calls inside it, and one `Error.Aggregate(list)` assignment after the loop (adding `using System.Collections.Generic;` when the file lacks it):
+Available. The fix rewrites the loop into the single-pass batch form — a `List<Error>` declared before the loop, `Add` calls inside it, and one `Error.Aggregate(list)` assignment after the loop (adding `using System.Collections.Generic;` when `List<T>` is not already in scope, e.g. through a `global using`):
 
 ```csharp
 Error? errors = null;
@@ -47,7 +47,18 @@ foreach (var item in items)
 errors = Error.Aggregate(errorsList);
 ```
 
-Withholding conditions (no fix is offered): the accumulator must be a local declared outside (and before) the loop — fields/properties/parameters never qualify; every other reference to it must sit after the loop (reads before or inside the loop, or any second write such as another loop's `+=`, decline the fix); the `+=` must be a standalone statement in the loop's own flow (not deferred inside a nested lambda/local function); and the loop must sit directly in a block. Fix-All is deliberately disabled for this rule: each multi-statement loop rewrite needs its own review.
+No fix is offered unless all of these hold:
+
+- The accumulator is a local declared as `Error?` (not `Error`, a derived error type or `var`), with no initializer, `null`, `default` or `default(...)`. Any other initial value would be overwritten by the aggregate.
+- It is declared before the loop, and no enclosing loop, lambda or local function sits between the declaration and the loop (the rewrite would overwrite the errors of the previous run).
+- Every other reference to it sits after the loop. Reads before or inside the loop, or a second write such as another loop's `+=`, decline the fix.
+- Each `+=` is a standalone statement in the loop's own flow (not deferred inside a nested lambda or local function).
+- The loop sits directly in a block.
+- `List<T>` can be named at the loop: no other generic `List` type is visible, and `System.Collections.Generic` is not imported only in an unrelated namespace block.
+
+Fix-All is deliberately disabled for this rule: each multi-statement loop rewrite needs its own review.
+
+One difference remains: if the loop throws, a `catch` or `finally` that reads the accumulator sees `null` instead of the errors collected so far.
 
 ## Suppression
 

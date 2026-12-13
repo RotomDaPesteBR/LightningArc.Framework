@@ -71,6 +71,28 @@ public static class CodeFixVerifier<TAnalyzer, TCodeFix>
     }
 
     /// <summary>
+    /// Verifies the fix over a multi-file project. Files are matched by position.
+    /// </summary>
+    /// <param name="sources">The original files, optionally containing test markup.</param>
+    /// <param name="fixedSources">The files expected after the fix.</param>
+    public static async Task VerifyCodeFixAsync(string[] sources, string[] fixedSources)
+    {
+        Test test = new();
+
+        foreach (string source in sources)
+        {
+            test.TestState.Sources.Add(source);
+        }
+
+        foreach (string fixedSource in fixedSources)
+        {
+            test.FixedState.Sources.Add(fixedSource);
+        }
+
+        await test.RunAsync(CancellationToken.None);
+    }
+
+    /// <summary>
     /// Verifies the fix produced by the code action with the given equivalence key.
     /// </summary>
     public static async Task VerifyCodeFixAsync(
