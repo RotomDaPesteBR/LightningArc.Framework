@@ -71,9 +71,9 @@ Seventeen rules have automatic code fixes available in supported IDEs (Visual St
 
 | Rule | Fix Action |
 |---|---|
-| LARC001 | Wraps `.Value` access in `TryGetValue(out var value)` |
+| LARC001 | Returns the error early (`if (result.IsFailure) return result.Error;`), or wraps the statement in `TryGetValue(out var value)` |
 | LARC002 | Wraps `.Error` access in `TryGetError(out var error)` |
-| LARC003 | Prefixes the statement with `_ = ` (explicit discard) |
+| LARC003 | Propagates the failure (stores the result, returns its error early), or prefixes the statement with `_ = ` (explicit discard) |
 | LARC006 | Removes the try/catch and splices the try body in its place |
 | LARC021 | Rewrites the expression to `expr?.Value ?? string.Empty` |
 | LARC022 | Prefixes the statement with `_ = ` (explicit discard) |
