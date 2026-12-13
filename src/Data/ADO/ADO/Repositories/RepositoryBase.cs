@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using System.Runtime.CompilerServices;
 using LightningArc.Data.Abstractions.Mappers;
 using LightningArc.Data.ADO.Factories;
 using Microsoft.Extensions.Logging;
@@ -12,6 +13,10 @@ namespace LightningArc.Data.ADO.Repositories;
 /// </summary>
 public abstract class RepositoryBase
 {
+    private static readonly EventId ConnectionOpenedEvent = new(1000, "ConnectionOpened");
+    private static readonly EventId ConnectionClosedEvent = new(1001, "ConnectionClosed");
+    private static readonly EventId ConnectionHandoffEvent = new(1002, "ConnectionHandoff");
+
     /// <summary>
     /// The database connection instance, if provided directly.
     /// </summary>
@@ -108,6 +113,7 @@ public abstract class RepositoryBase
     {
         if (DbConnection != null && customFactory == null)
         {
+            LogHandoff(DbConnection);
             return DbConnection;
         }
 
@@ -128,8 +134,10 @@ public abstract class RepositoryBase
         if (Logger.IsEnabled(LogLevel.Debug))
         {
             Logger.LogDebug(
-                "Connection opened via factory: {FactoryType}",
-                factoryToUse.GetType().Name
+                ConnectionOpenedEvent,
+                "Connection opened via factory: {FactoryType}. DbConnectionId: {DbConnectionId}",
+                factoryToUse.GetType().Name,
+                RuntimeHelpers.GetHashCode(dbConnection)
             );
         }
 
@@ -155,6 +163,7 @@ public abstract class RepositoryBase
     {
         if (DbConnection != null && customFactory == null)
         {
+            LogHandoff(DbConnection);
             return DbConnection;
         }
 
@@ -175,8 +184,10 @@ public abstract class RepositoryBase
         if (Logger.IsEnabled(LogLevel.Debug))
         {
             Logger.LogDebug(
-                "Connection opened asynchronously via factory: {FactoryType}",
-                factoryToUse.GetType().Name
+                ConnectionOpenedEvent,
+                "Connection opened asynchronously via factory: {FactoryType}. DbConnectionId: {DbConnectionId}",
+                factoryToUse.GetType().Name,
+                RuntimeHelpers.GetHashCode(dbConnection)
             );
         }
 
@@ -197,6 +208,27 @@ public abstract class RepositoryBase
 
         dbConnection.Close();
         dbConnection.Dispose();
+
+        if (Logger.IsEnabled(LogLevel.Debug))
+        {
+            Logger.LogDebug(
+                ConnectionClosedEvent,
+                "Connection closed. DbConnectionId: {DbConnectionId}",
+                RuntimeHelpers.GetHashCode(dbConnection)
+            );
+        }
+    }
+
+    private void LogHandoff(DbConnection dbConnection)
+    {
+        if (Logger.IsEnabled(LogLevel.Trace))
+        {
+            Logger.LogTrace(
+                ConnectionHandoffEvent,
+                "Using the connection provided by the caller. DbConnectionId: {DbConnectionId}",
+                RuntimeHelpers.GetHashCode(dbConnection)
+            );
+        }
     }
 }
 

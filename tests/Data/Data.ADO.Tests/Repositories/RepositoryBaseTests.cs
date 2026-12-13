@@ -1,6 +1,7 @@
 using System.Data;
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using LightningArc.Data.Abstractions.Mappers;
 using LightningArc.Data.ADO.Factories;
 using LightningArc.Data.ADO.Repositories;
@@ -68,6 +69,16 @@ public class RepositoryBaseTests
 
         public InternalTestRepository(DbConnection conn, DbTransaction trans)
             : base(conn, trans) { }
+
+        public InternalTestRepository(
+            DbConnection conn,
+            DbTransaction trans,
+            IMapper? mapper,
+            ILogger? logger
+        )
+            : base(conn, trans, mapper, logger) { }
+
+        public Task<DbConnection> GetConnectionAsync() => base.GetConnectionAsync();
 
         public new DbConnection GetConnection() => base.GetConnection();
 
@@ -227,6 +238,71 @@ public class RepositoryBaseTests
         // Assert
         await Assert.That(owned.CloseCount).IsEqualTo(0);
         await Assert.That(owned.DisposeCount).IsEqualTo(0);
+    }
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Logging_ShouldRecordOpenAndClose_ForFactoryConnection(bool useAsync)
+    {
+        // Arrange
+        TestDbConnection mockConn = new();
+        CapturingLogger<RepositoryBaseTests> logger = new();
+        InternalTestRepository repo = new(new ConnectionFactoryStub(mockConn), null, logger);
+
+        // Act
+        DbConnection conn = useAsync ? await repo.GetConnectionAsync() : repo.GetConnection();
+        repo.ReleaseConnection(conn);
+
+        // Assert
+        int id = RuntimeHelpers.GetHashCode(mockConn);
+        await Assert
+            .That(logger.EventNames)
+            .IsEquivalentTo(["ConnectionOpened", "ConnectionClosed"]);
+        await Assert.That(logger.Entries.All(e => e.Level == LogLevel.Debug)).IsTrue();
+        await Assert
+            .That(logger.Entries.All(e => Equals(e.Values["DbConnectionId"], id)))
+            .IsTrue();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Logging_ShouldRecordOnlyHandoff_ForBorrowedConnection(bool useAsync)
+    {
+        // Arrange
+        TestDbConnection mockConn = new();
+        CapturingLogger<RepositoryBaseTests> logger = new();
+        InternalTestRepository repo = new(mockConn, new TestDbTransaction(mockConn), null, logger);
+
+        // Act
+        DbConnection conn = useAsync ? await repo.GetConnectionAsync() : repo.GetConnection();
+        repo.ReleaseConnection(conn);
+
+        // Assert
+        LogEntry entry = logger.Entries.Single();
+        await Assert.That(entry.EventId.Name).IsEqualTo("ConnectionHandoff");
+        await Assert.That(entry.Level).IsEqualTo(LogLevel.Trace);
+        await Assert
+            .That(entry.Values["DbConnectionId"])
+            .IsEqualTo(RuntimeHelpers.GetHashCode(mockConn));
+    }
+
+    [Test]
+    public async Task Logging_ShouldRecordNothing_WhenReleasingNull()
+    {
+        // Arrange
+        CapturingLogger<RepositoryBaseTests> logger = new();
+        InternalTestRepository repo = new(
+            new ConnectionFactoryStub(new TestDbConnection()),
+            null,
+            logger
+        );
+
+        // Act
+        repo.ReleaseConnection(null!);
+
+        // Assert
+        await Assert.That(logger.Entries).IsEmpty();
     }
 }
 
