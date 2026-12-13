@@ -35,11 +35,9 @@ Rewrites `class` to `record`. The fix is withheld when the swap would change run
 - the class is `partial` with more than one declaration, since only one part would become a `record` (CS0261);
 - it declares a member named `Clone`, `EqualityContract` or `PrintMembers`, which records reserve;
 - it declares a `ToString()`, `GetHashCode()` or `Equals(object)` that is not an `override` method (for example with `new`), or a non-method member with one of those names;
-- it declares an `Equals(SameType)` that a record rejects: one that is not public (CS8873), is `static` (CS8877), does not return `bool` (CS8874), or is non-virtual in a class that is not `sealed` (CS8872).
+- it declares an `Equals(SameType)` of any kind (`sealed`, `virtual` or an explicit `IEquatable<T>` implementation): the record would generate `GetHashCode()` from the fields while equality stayed hand-written, so equal values could hash differently.
 
-A plain type with none of these still offers the fix.
-
-A typed `Equals(T)` that is `virtual`, or declared in a `sealed` class, does not withhold the fix. After the conversion, `==` and `Equals(object)` call that method instead of comparing references. The record's `GetHashCode()` is still generated from the fields, so check that it agrees with your `Equals(T)`.
+A plain type with none of these still offers the fix. Converting it replaces reference equality with value equality, which is the point of this rule.
 
 ## Suppression
 

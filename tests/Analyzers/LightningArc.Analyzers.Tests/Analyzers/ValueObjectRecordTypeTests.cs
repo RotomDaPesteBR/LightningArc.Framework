@@ -318,11 +318,15 @@ public class ValueObjectRecordTypeTests
     [Test]
     [Arguments("public sealed class Vo { public bool Equals(Vo? other) => true; }")]
     [Arguments("public class Vo { public virtual bool Equals(Vo? other) => true; }")]
-    public async Task CodeFix_With_Typed_Equals_Overload_Offers_Fix(string source)
+    [Arguments("public sealed class Vo<T> { public bool Equals(Vo<T>? other) => true; }")]
+    [Arguments(
+        "public sealed class Vo : System.IEquatable<Vo> { bool System.IEquatable<Vo>.Equals(Vo? other) => true; }"
+    )]
+    public async Task CodeFix_With_Typed_Equals_Offers_No_Fix(string source)
     {
-        // Pin: a typed `Equals(T)` (e.g. `IEquatable<T>`) that a record accepts —
-        // public and either virtual or in a sealed type — keeps the fix.
-        await Assert.That(await CountFixesOfferedAsync(source)).IsEqualTo(1);
+        // A record would accept these, but would generate GetHashCode from the fields
+        // while equality stayed hand-written, so equal values could hash differently.
+        await Assert.That(await CountFixesOfferedAsync(source)).IsEqualTo(0);
     }
 
     [Test]

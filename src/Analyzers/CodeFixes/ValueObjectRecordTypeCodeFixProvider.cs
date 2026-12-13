@@ -55,8 +55,8 @@ public class ValueObjectRecordTypeCodeFixProvider : CodeFixProvider
         // equality or construction semantics — converting to a record would
         // silently change runtime behavior. Syntax-only check. Only true
         // `object`-equality overrides
-        // withhold here: whether a typed `Equals(T)` (e.g. `IEquatable<T>`) is
-        // record-compatible is checked against the symbol below.
+        // withhold here: a typed `Equals(T)` (e.g. `IEquatable<T>`) is checked
+        // against the symbol below.
         // Constructor-shape decision: both block-bodied (`{ ... }`, including
         // an empty block) and expression-bodied (`=> ...`) constructors count
         // as user-written bodies and withhold the fix. A declaration with
@@ -90,12 +90,12 @@ public class ValueObjectRecordTypeCodeFixProvider : CodeFixProvider
         }
 
         // Only this declaration is rewritten, so other partial parts would still say
-        // `class` (CS0261). Records also reserve some member names and constrain
-        // `Equals(Self)`.
+        // `class` (CS0261). Records also reserve some member names, and a typed
+        // `Equals` would disagree with the generated `GetHashCode`.
         if (
             symbol.DeclaringSyntaxReferences.Length > 1
             || HasReservedMember(symbol)
-            || HasRejectedSelfEquals(symbol)
+            || HasTypedEquals(symbol)
         )
         {
             return;
@@ -148,24 +148,20 @@ public class ValueObjectRecordTypeCodeFixProvider : CodeFixProvider
             );
 
     /// <summary>
-    /// True when <paramref name="type"/> declares an <c>Equals(Self)</c> that a record would
-    /// reject in place of its synthesized one: it must be a public instance method returning
-    /// <c>bool</c> (CS8873, CS8877, CS8874), and overridable unless the type is sealed
-    /// (CS8872).
+    /// True when <paramref name="type"/> declares an <c>Equals(Self)</c>, including an explicit
+    /// <c>IEquatable&lt;Self&gt;</c> implementation. A record would generate
+    /// <c>GetHashCode</c> from its fields while equality stayed hand-written.
     /// </summary>
-    private static bool HasRejectedSelfEquals(INamedTypeSymbol type) =>
-        type.GetMembers("Equals")
+    private static bool HasTypedEquals(INamedTypeSymbol type) =>
+        type.GetMembers()
             .OfType<IMethodSymbol>()
             .Any(method =>
-                method is { Arity: 0, Parameters.Length: 1 }
-                && method.Parameters[0].RefKind == RefKind.None
-                && SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, type)
-                && (
-                    method.DeclaredAccessibility != Accessibility.Public
-                    || method.IsStatic
-                    || method.ReturnType.SpecialType != SpecialType.System_Boolean
-                    || !(type.IsSealed || method.IsVirtual || method.IsAbstract)
+                (
+                    method.Name == "Equals"
+                    || method.ExplicitInterfaceImplementations.Any(i => i.Name == "Equals")
                 )
+                && method.Parameters.Length == 1
+                && SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, type)
             );
 
     /// <summary>
