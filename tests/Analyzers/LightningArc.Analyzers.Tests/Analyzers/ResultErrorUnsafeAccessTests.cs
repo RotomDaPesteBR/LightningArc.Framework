@@ -199,4 +199,79 @@ public class ResultErrorUnsafeAccessTests
             ResultErrorUnsafeAccessCodeFixProvider.TryGetErrorKey
         );
     }
+
+    [Test]
+    public async Task Wrap_FixAll_Two_Statements_Uses_Distinct_Names()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                static void Use(object value) { }
+
+                void M(Result a, Result b)
+                {
+                    Use(a.[|Error|]);
+                    Use(b.[|Error|]);
+                }
+            }
+            """;
+
+        const string fixedCode = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                static void Use(object value) { }
+
+                void M(Result a, Result b)
+                {
+                    if (a.TryGetError(out var error))
+                    {
+                        Use(error);
+                    }
+
+                    if (b.TryGetError(out var error2))
+                    {
+                        Use(error2);
+                    }
+                }
+            }
+            """;
+
+        await CodeFixVerifier<
+            ResultErrorUnsafeAccessAnalyzer,
+            ResultErrorUnsafeAccessCodeFixProvider
+        >.VerifyCodeFixAsync(
+            code,
+            fixedCode,
+            ResultErrorUnsafeAccessCodeFixProvider.TryGetErrorKey
+        );
+    }
+
+    [Test]
+    public async Task Wrap_Not_Offered_For_Conditional_Access_Evaluation()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                static void Use(object? value) { }
+
+                void M(Result r, bool flag)
+                {
+                    Use(flag ? r.[|Error|] : null);
+                }
+            }
+            """;
+
+        var keys = await CodeFixProbe.GetOfferedKeysAsync<
+            ResultErrorUnsafeAccessAnalyzer,
+            ResultErrorUnsafeAccessCodeFixProvider
+        >(code);
+
+        await Assert.That(keys).IsEmpty();
+    }
 }

@@ -12,9 +12,14 @@ internal static class WrapSafety
 {
     /// <summary>
     /// Determines whether wrapping <paramref name="statement"/> keeps the surrounding code
-    /// compiling and bound the same way.
+    /// compiling and bound the same way, and that <paramref name="access"/> is evaluated
+    /// whenever the statement runs.
     /// </summary>
-    public static bool CanWrap(StatementSyntax statement, SemanticModel model)
+    public static bool CanWrap(
+        StatementSyntax statement,
+        ExpressionSyntax access,
+        SemanticModel model
+    )
     {
         // A 'using' declaration would be disposed at the end of the new block.
         if (
@@ -26,6 +31,8 @@ internal static class WrapSafety
             // The 'else' would rebind to the inserted 'if'.
             || statement.Parent is IfStatementSyntax { Else: not null }
             || statement.Parent == null
+            // The wrap would also skip the statement on paths that never read the access.
+            || IsConditionallyEvaluated(access, statement)
         )
         {
             return false;
@@ -34,6 +41,31 @@ internal static class WrapSafety
         return !DeclaresSymbolUsedLater(statement, model)
             && !LeavesVariableUnassigned(statement, model);
     }
+
+    private static bool IsConditionallyEvaluated(
+        ExpressionSyntax access,
+        StatementSyntax statement
+    ) =>
+        access
+            .AncestorsAndSelf()
+            .TakeWhile(node => node != statement)
+            .Any(node =>
+                node.Parent switch
+                {
+                    ConditionalExpressionSyntax conditional => node != conditional.Condition,
+                    BinaryExpressionSyntax binary => node == binary.Right
+                        && binary.Kind()
+                            is SyntaxKind.LogicalAndExpression
+                                or SyntaxKind.LogicalOrExpression
+                                or SyntaxKind.CoalesceExpression,
+                    AssignmentExpressionSyntax assignment => node == assignment.Right
+                        && assignment.IsKind(SyntaxKind.CoalesceAssignmentExpression),
+                    ConditionalAccessExpressionSyntax conditionalAccess => node
+                        == conditionalAccess.WhenNotNull,
+                    SwitchExpressionArmSyntax => true,
+                    _ => false,
+                }
+            );
 
     private static bool DeclaresSymbolUsedLater(StatementSyntax statement, SemanticModel model)
     {

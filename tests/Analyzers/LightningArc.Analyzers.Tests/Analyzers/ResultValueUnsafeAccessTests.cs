@@ -563,6 +563,90 @@ public class ResultValueUnsafeAccessTests
     }
 
     [Test]
+    public async Task Wrap_FixAll_Two_Statements_Uses_Distinct_Names()
+    {
+        await CodeFixVerifier<
+            ResultValueUnsafeAccessAnalyzer,
+            ResultValueUnsafeAccessCodeFixProvider
+        >.VerifyCodeFixAsync(
+            InClass(
+                """
+                void M(Result<int> a, Result<int> b)
+                {
+                    Use(a.[|Value|]);
+                    Use(b.[|Value|]);
+                }
+                """
+            ),
+            InClass(
+                """
+                void M(Result<int> a, Result<int> b)
+                {
+                    if (a.TryGetValue(out var value))
+                    {
+                        Use(value);
+                    }
+
+                    if (b.TryGetValue(out var value2))
+                    {
+                        Use(value2);
+                    }
+                }
+                """
+            ),
+            ResultValueUnsafeAccessCodeFixProvider.TryGetValueKey
+        );
+    }
+
+    [Test]
+    public async Task EarlyReturn_FixAll_Two_Receivers_Inserts_One_Guard_Each()
+    {
+        await VerifyEarlyReturnAsync(
+            """
+            Result<int> M(Result<int> a, Result<int> b)
+            {
+                var sum = a.[|Value|] + b.[|Value|];
+                return sum + a.[|Value|];
+            }
+            """,
+            """
+            Result<int> M(Result<int> a, Result<int> b)
+            {
+                if (a.IsFailure)
+                    return a.Error;
+                if (b.IsFailure)
+                    return b.Error;
+                var sum = a.Value + b.Value;
+                return sum + a.Value;
+            }
+            """
+        );
+    }
+
+    [Test]
+    [Arguments("Use(flag ? r.[|Value|] : 0);")]
+    [Arguments("Use(flag ? 0 : r.[|Value|]);")]
+    [Arguments("Use(flag && r.[|Value|] > 0);")]
+    [Arguments("Use(flag || r.[|Value|] > 0);")]
+    [Arguments("Use(text ?? r.[|Value|].ToString());")]
+    [Arguments("text ??= r.[|Value|].ToString();")]
+    [Arguments("text?.IndexOf((char)r.[|Value|]);")]
+    [Arguments("Use(flag switch { true => r.[|Value|], _ => 0 });")]
+    public async Task Wrap_Not_Offered_For_Conditional_Access_Evaluation(string statement)
+    {
+        var keys = await GetOfferedKeysAsync(
+            $$"""
+            void M(Result<int> r, bool flag, string text)
+            {
+                {{statement}}
+            }
+            """
+        );
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
     public async Task Value_In_ExpressionBodied_Member_Offers_No_Statement_Fix()
     {
         var keys = await GetOfferedKeysAsync("int M(Result<int> r) => r.[|Value|];");

@@ -43,9 +43,10 @@ Two actions, offered only when the result compiles. Neither is offered for expre
 
 - a variable declared by the statement is used later;
 - a variable assigned by the statement would be left unassigned;
-- the statement is a `using` declaration, or sits before an `else`.
+- the statement is a `using` declaration, or sits before an `else`;
+- `.Value` is only conditionally evaluated: in a `?:` branch, on the right of `&&`, `||`, `??` or `??=`, after `?.`, or in a `switch` expression arm.
 
-Limitations: the wrap skips the whole statement on failure, where the original threw. Applying the wrap with Fix All to several statements in the same block can declare the same variable name twice; apply those one at a time.
+Limitations: the wrap skips the whole statement on failure, where the original threw. Fix All applies the fixes one at a time, so wraps in the same block get distinct variable names.
 
 ## Suppression
 

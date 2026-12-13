@@ -3,6 +3,7 @@ using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 using static Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
 
 namespace LightningArc.Analyzers.CodeFixes;
@@ -12,6 +13,23 @@ namespace LightningArc.Analyzers.CodeFixes;
 /// </summary>
 internal static class FixerSyntax
 {
+    /// <summary>
+    /// Finds the member access whose name, equal to <paramref name="memberName"/>, is at
+    /// <paramref name="nameSpan"/>.
+    /// </summary>
+    public static MemberAccessExpressionSyntax? FindMemberAccess(
+        SyntaxNode root,
+        TextSpan nameSpan,
+        string memberName
+    ) =>
+        root.FindToken(nameSpan.Start)
+            .Parent?.AncestorsAndSelf()
+            .OfType<MemberAccessExpressionSyntax>()
+            .FirstOrDefault(access =>
+                access.Name.Span.Start == nameSpan.Start
+                && access.Name.Identifier.ValueText == memberName
+            );
+
     /// <summary>
     /// Returns <paramref name="baseName"/>, or the first of <c>baseName2</c>, <c>baseName3</c>…
     /// that is neither visible at <paramref name="position"/> nor declared anywhere in the

@@ -6,7 +6,6 @@ using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Formatting;
-using Microsoft.CodeAnalysis.Text;
 using static Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
 
 namespace LightningArc.Analyzers.CodeFixes;
@@ -32,7 +31,7 @@ public class ResultValueUnsafeAccessCodeFixProvider : CodeFixProvider
         [ResultValueUnsafeAccessAnalyzer.DiagnosticId];
 
     public sealed override FixAllProvider GetFixAllProvider() =>
-        WellKnownFixAllProviders.BatchFixer;
+        SequentialFixAll.Create("Value", CreateFixedDocument);
 
     public sealed override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
@@ -48,25 +47,61 @@ public class ResultValueUnsafeAccessCodeFixProvider : CodeFixProvider
             return;
         }
 
-        // Try to find the member access at the diagnostic location
-        TextSpan diagnosticSpan = context.Diagnostics[0].Location.SourceSpan;
-        SyntaxNode? node = root.FindToken(diagnosticSpan.Start).Parent;
-
-        // Walk up to find the MemberAccessExpressionSyntax containing ".Value"
-        MemberAccessExpressionSyntax? memberAccess = node
-            ?.AncestorsAndSelf()
-            .OfType<MemberAccessExpressionSyntax>()
-            .FirstOrDefault(ma =>
-                ma.Name.Span.Start == diagnosticSpan.Start
-                && ma.Name.Identifier.ValueText == "Value"
-            );
+        MemberAccessExpressionSyntax? memberAccess = FixerSyntax.FindMemberAccess(
+            root,
+            context.Diagnostics[0].Location.SourceSpan,
+            "Value"
+        );
 
         if (memberAccess == null)
         {
             return;
         }
 
-        // Find the enclosing statement
+        foreach (
+            (string key, string title) in new[]
+            {
+                (EarlyReturnKey, _earlyReturnTitle),
+                (TryGetValueKey, _title),
+            }
+        )
+        {
+            Document? fixedDocument = CreateFixedDocument(
+                context.Document,
+                root,
+                model,
+                memberAccess,
+                key,
+                context.CancellationToken
+            );
+
+            if (fixedDocument != null)
+            {
+                context.RegisterCodeFix(
+                    CodeAction.Create(
+                        title: title,
+                        createChangedDocument: _ => Task.FromResult(fixedDocument),
+                        equivalenceKey: key
+                    ),
+                    diagnostics: context.Diagnostics
+                );
+            }
+        }
+    }
+
+    /// <summary>
+    /// Applies the action identified by <paramref name="equivalenceKey"/>, or returns null when
+    /// it must not be offered for this access.
+    /// </summary>
+    private static Document? CreateFixedDocument(
+        Document document,
+        SyntaxNode root,
+        SemanticModel model,
+        MemberAccessExpressionSyntax memberAccess,
+        string? equivalenceKey,
+        CancellationToken cancellationToken
+    )
+    {
         StatementSyntax? statement = memberAccess
             .AncestorsAndSelf()
             .OfType<StatementSyntax>()
@@ -74,45 +109,27 @@ public class ResultValueUnsafeAccessCodeFixProvider : CodeFixProvider
 
         if (statement == null)
         {
-            return;
+            return null;
         }
 
-        StatementSyntax? anchor = FindEarlyReturnAnchor(
-            memberAccess,
-            statement,
-            model,
-            context.CancellationToken
-        );
-        if (anchor != null)
+        if (equivalenceKey == EarlyReturnKey)
         {
-            context.RegisterCodeFix(
-                CodeAction.Create(
-                    title: _earlyReturnTitle,
-                    createChangedDocument: _ =>
-                        Task.FromResult(
-                            InsertEarlyReturn(context.Document, root, anchor, memberAccess)
-                        ),
-                    equivalenceKey: EarlyReturnKey
-                ),
-                diagnostics: context.Diagnostics
+            StatementSyntax? anchor = FindEarlyReturnAnchor(
+                memberAccess,
+                statement,
+                model,
+                cancellationToken
             );
+            return anchor == null ? null : InsertEarlyReturn(document, root, anchor, memberAccess);
         }
 
-        if (WrapSafety.CanWrap(statement, model))
+        if (equivalenceKey != TryGetValueKey || !WrapSafety.CanWrap(statement, memberAccess, model))
         {
-            string name = FixerSyntax.UniqueLocalName(model, statement.SpanStart, "value");
-            context.RegisterCodeFix(
-                CodeAction.Create(
-                    title: _title,
-                    createChangedDocument: _ =>
-                        Task.FromResult(
-                            Wrap(context.Document, root, memberAccess, statement, name)
-                        ),
-                    equivalenceKey: TryGetValueKey
-                ),
-                diagnostics: context.Diagnostics
-            );
+            return null;
         }
+
+        string name = FixerSyntax.UniqueLocalName(model, statement.SpanStart, "value");
+        return Wrap(document, root, memberAccess, statement, name);
     }
 
     /// <summary>
@@ -132,6 +149,8 @@ public class ResultValueUnsafeAccessCodeFixProvider : CodeFixProvider
             || model.GetSymbolInfo(receiver, cancellationToken).Symbol
                 is not { Kind: SymbolKind.Local or SymbolKind.Parameter } symbol
             || statement.Parent is not BlockSyntax block
+            // In Fix All, an earlier guard may already cover this access.
+            || !IsUnguardedValueAccess(memberAccess, symbol, model, cancellationToken)
             // A lambda or local function between the access and the statement has its own
             // return type, and the guard would land outside of it.
             || statement is LocalFunctionStatementSyntax

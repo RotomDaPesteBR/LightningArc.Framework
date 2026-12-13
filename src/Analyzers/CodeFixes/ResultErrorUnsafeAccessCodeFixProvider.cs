@@ -6,7 +6,6 @@ using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Formatting;
-using Microsoft.CodeAnalysis.Text;
 using static Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
 
 namespace LightningArc.Analyzers.CodeFixes;
@@ -27,7 +26,7 @@ public class ResultErrorUnsafeAccessCodeFixProvider : CodeFixProvider
         [ResultErrorUnsafeAccessAnalyzer.DiagnosticId];
 
     public sealed override FixAllProvider GetFixAllProvider() =>
-        WellKnownFixAllProviders.BatchFixer;
+        SequentialFixAll.Create("Error", CreateFixedDocument);
 
     public sealed override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
@@ -43,46 +42,64 @@ public class ResultErrorUnsafeAccessCodeFixProvider : CodeFixProvider
             return;
         }
 
-        // Try to find the member access at the diagnostic location
-        TextSpan diagnosticSpan = context.Diagnostics[0].Location.SourceSpan;
-        SyntaxNode? node = root.FindToken(diagnosticSpan.Start).Parent;
-
-        // Walk up to find the MemberAccessExpressionSyntax containing ".Error"
-        MemberAccessExpressionSyntax? memberAccess = node
-            ?.AncestorsAndSelf()
-            .OfType<MemberAccessExpressionSyntax>()
-            .FirstOrDefault(ma =>
-                ma.Name.Span.Start == diagnosticSpan.Start
-                && ma.Name.Identifier.ValueText == "Error"
-            );
+        MemberAccessExpressionSyntax? memberAccess = FixerSyntax.FindMemberAccess(
+            root,
+            context.Diagnostics[0].Location.SourceSpan,
+            "Error"
+        );
 
         if (memberAccess == null)
         {
             return;
         }
 
-        // Find the enclosing statement
+        Document? fixedDocument = CreateFixedDocument(
+            context.Document,
+            root,
+            model,
+            memberAccess,
+            TryGetErrorKey,
+            context.CancellationToken
+        );
+
+        if (fixedDocument != null)
+        {
+            context.RegisterCodeFix(
+                CodeAction.Create(
+                    title: _title,
+                    createChangedDocument: _ => Task.FromResult(fixedDocument),
+                    equivalenceKey: TryGetErrorKey
+                ),
+                diagnostics: context.Diagnostics
+            );
+        }
+    }
+
+    /// <summary>
+    /// Wraps the statement reading <paramref name="memberAccess"/>, or returns null when the
+    /// wrap must not be offered.
+    /// </summary>
+    private static Document? CreateFixedDocument(
+        Document document,
+        SyntaxNode root,
+        SemanticModel model,
+        MemberAccessExpressionSyntax memberAccess,
+        string? equivalenceKey,
+        CancellationToken cancellationToken
+    )
+    {
         StatementSyntax? statement = memberAccess
             .AncestorsAndSelf()
             .OfType<StatementSyntax>()
             .FirstOrDefault();
 
-        if (statement == null || !WrapSafety.CanWrap(statement, model))
+        if (statement == null || !WrapSafety.CanWrap(statement, memberAccess, model))
         {
-            return;
+            return null;
         }
 
         string name = FixerSyntax.UniqueLocalName(model, statement.SpanStart, "error");
-
-        context.RegisterCodeFix(
-            CodeAction.Create(
-                title: _title,
-                createChangedDocument: _ =>
-                    Task.FromResult(Wrap(context.Document, root, memberAccess, statement, name)),
-                equivalenceKey: TryGetErrorKey
-            ),
-            diagnostics: context.Diagnostics
-        );
+        return Wrap(document, root, memberAccess, statement, name);
     }
 
     private static Document Wrap(
