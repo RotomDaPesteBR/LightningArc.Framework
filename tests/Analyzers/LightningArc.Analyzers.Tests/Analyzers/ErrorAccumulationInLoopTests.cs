@@ -624,6 +624,55 @@ public class ErrorAccumulationInLoopTests
         >.VerifyCodeFixAsync([code, globalUsings], [fixedCode, globalUsings]);
     }
 
+    [Test]
+    [Arguments("finally { System.Console.WriteLine(errors); }")]
+    [Arguments("catch { System.Console.WriteLine(errors); }")]
+    [Arguments("catch when (errors is null) { }")]
+    public async Task Fix_Not_Offered_When_Handler_Of_Enclosing_Try_Reads_Accumulator(
+        string handler
+    ) =>
+        await AssertNotOfferedAsync(
+            $$"""
+            Error? errors = null;
+            try
+            {
+                foreach (var e in es) { errors += e; }
+            }
+            {{handler}}
+            """
+        );
+
+    [Test]
+    public async Task Fix_Offered_When_Accumulator_Is_Only_Read_After_The_Loop_Inside_Try()
+    {
+        IReadOnlyList<string> keys = await GetOfferedKeysAsync(
+            """
+            Error? errors = null;
+            try
+            {
+                foreach (var e in es) { errors += e; }
+                System.Console.WriteLine(errors);
+            }
+            finally { }
+            """
+        );
+
+        await Assert.That(keys.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Fix_Not_Offered_When_Scope_Contains_Goto() =>
+        await AssertNotOfferedAsync(
+            """
+            int attempts = 0;
+            Error? errors = null;
+            retry:
+            attempts++;
+            foreach (var e in es) { errors += e; }
+            if (attempts < 2) goto retry;
+            """
+        );
+
     private static Task<IReadOnlyList<string>> ProbeAsync(string source) =>
         CodeFixProbe.GetOfferedKeysAsync<
             ErrorAccumulationInLoopAnalyzer,
