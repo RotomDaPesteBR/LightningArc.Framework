@@ -184,19 +184,19 @@ public abstract class RepositoryBase
     }
 
     /// <summary>
-    /// Closes and disposes of the provided database connection if it was not externally managed
-    /// (i.e., if no transaction or persistent connection was provided).
+    /// Closes and disposes of the provided database connection, except when it is the one given to
+    /// the constructor, which remains owned by the caller.
     /// </summary>
     /// <param name="dbConnection">The database connection to release.</param>
     protected void ReleaseConnection(DbConnection? dbConnection)
     {
-        if (Transaction != null || DbConnection != null)
+        if (dbConnection is null || ReferenceEquals(dbConnection, DbConnection))
         {
             return;
         }
 
-        dbConnection?.Close();
-        dbConnection?.Dispose();
+        dbConnection.Close();
+        dbConnection.Dispose();
     }
 }
 

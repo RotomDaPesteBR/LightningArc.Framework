@@ -71,6 +71,9 @@ public class RepositoryBaseTests
 
         public new DbConnection GetConnection() => base.GetConnection();
 
+        public DbConnection GetConnectionFrom(IConnectionFactory factory) =>
+            base.GetConnection(factory);
+
         public new void ReleaseConnection(DbConnection conn) => base.ReleaseConnection(conn);
 
         public new ILogger Logger => base.Logger;
@@ -193,6 +196,37 @@ public class RepositoryBaseTests
         // Assert - connection remains managed by UoW
         await Assert.That(mockConn.DisposeCount).IsEqualTo(0);
         await Assert.That(mockConn.CloseCount).IsEqualTo(0);
+    }
+    [Test]
+    public async Task ReleaseConnection_ShouldCloseCustomFactoryConnection_WhenRepositoryIsTransactional()
+    {
+        // Arrange
+        TestDbConnection owned = new();
+        TestDbConnection custom = new();
+        InternalTestRepository repo = new(owned, new TestDbTransaction(owned));
+
+        // Act
+        repo.ReleaseConnection(repo.GetConnectionFrom(new ConnectionFactoryStub(custom)));
+
+        // Assert
+        await Assert.That(custom.CloseCount).IsEqualTo(1);
+        await Assert.That(custom.DisposeCount).IsEqualTo(1);
+        await Assert.That(owned.CloseCount).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task ReleaseConnection_ShouldNotClose_WhenCustomFactoryReturnsBorrowedConnection()
+    {
+        // Arrange
+        TestDbConnection owned = new();
+        InternalTestRepository repo = new(owned, new TestDbTransaction(owned));
+
+        // Act
+        repo.ReleaseConnection(repo.GetConnectionFrom(new ConnectionFactoryStub(owned)));
+
+        // Assert
+        await Assert.That(owned.CloseCount).IsEqualTo(0);
+        await Assert.That(owned.DisposeCount).IsEqualTo(0);
     }
 }
 
