@@ -29,13 +29,17 @@ public record Money : IValueObject<decimal>
 Rewrites `class` to `record`. The fix is withheld when the swap would change runtime behavior or not compile:
 
 - the type hand-writes equality or construction semantics: an `Equals(object)`/`GetHashCode()` override, an `==`/`!=` operator, or a constructor with a body (block or `=>`);
+- the class has a primary constructor, whose parameters would become public record properties with `Deconstruct` and `ToString` entries;
 - the class has a base class other than `object`, since a record can only inherit from `object` or another record (CS8864);
 - a class anywhere in the solution derives from it (CS8865);
 - the class is `partial` with more than one declaration, since only one part would become a `record` (CS0261);
-- it declares a member named `Clone`, which records reserve (CS8859);
+- it declares a member named `Clone`, `EqualityContract` or `PrintMembers`, which records reserve;
+- it declares a `ToString()`, `GetHashCode()` or `Equals(object)` that is not an `override` method (for example with `new`), or a non-method member with one of those names;
 - it declares an `Equals(SameType)` that a record rejects: one that is not public (CS8873), is `static` (CS8877), does not return `bool` (CS8874), or is non-virtual in a class that is not `sealed` (CS8872).
 
 A plain type with none of these still offers the fix.
+
+A typed `Equals(T)` that is `virtual`, or declared in a `sealed` class, does not withhold the fix. After the conversion, `==` and `Equals(object)` call that method instead of comparing references. The record's `GetHashCode()` is still generated from the fields, so check that it agrees with your `Equals(T)`.
 
 ## Suppression
 

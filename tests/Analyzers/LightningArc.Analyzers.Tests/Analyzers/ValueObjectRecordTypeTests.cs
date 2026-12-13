@@ -241,6 +241,12 @@ public class ValueObjectRecordTypeTests
     [Arguments("public record R { public void Clone() { } }", "CS8859")]
     [Arguments("public record R { public int Clone { get; } }", "CS8859")]
     [Arguments("public record R { public class Clone { } }", "CS8859")]
+    [Arguments("public record R { public int EqualityContract { get; } }", "CS8875")]
+    [Arguments("public record R { public bool PrintMembers(System.Text.StringBuilder b) => true; }", "CS8875")]
+    [Arguments("public record R { public new string ToString() => \"\"; }", "CS8869")]
+    [Arguments("public record R { public string ToString = \"\"; }", "CS0102")]
+    [Arguments("public record R { public new int GetHashCode() => 0; }", "CS8869")]
+    [Arguments("public record R { public new bool Equals(object? o) => true; }", "CS0111")]
     public async Task Record_Rejects_The_Shapes_The_Fix_Withholds(string source, string errorId)
     {
         // Pins the compiler rules behind the "not offered" cases below.
@@ -272,6 +278,41 @@ public class ValueObjectRecordTypeTests
     public async Task CodeFix_Offers_No_Fix_When_Record_Would_Reject_A_Member(string source)
     {
         await Assert.That(await CountFixesOfferedAsync(source)).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("public class Vo { public int EqualityContract { get; } }")]
+    [Arguments("public class Vo { public void PrintMembers() { } }")]
+    [Arguments("public class Vo { public new string ToString() => \"\"; }")]
+    [Arguments("public class Vo { public string ToString = \"\"; }")]
+    [Arguments("public class Vo { public new int GetHashCode() => 0; }")]
+    [Arguments("public class Vo { public new bool Equals(object? o) => true; }")]
+    public async Task CodeFix_Offers_No_Fix_For_Reserved_Record_Members(string source)
+    {
+        await Assert.That(await CountFixesOfferedAsync(source)).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task CodeFix_With_Primary_Constructor_Offers_No_Fix()
+    {
+        // A record would turn the parameter into a public property, add Deconstruct
+        // and print it from ToString.
+        const string source = """
+            public class Money(decimal amount)
+            {
+                public decimal Value => amount;
+            }
+            """;
+
+        await Assert.That(await CountFixesOfferedAsync(source)).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("public class Vo { public override string ToString() => \"\"; }")]
+    [Arguments("public class Vo { public string ToString(string format) => format; }")]
+    public async Task CodeFix_With_Compatible_ToString_Offers_Fix(string source)
+    {
+        await Assert.That(await CountFixesOfferedAsync(source)).IsEqualTo(1);
     }
 
     [Test]

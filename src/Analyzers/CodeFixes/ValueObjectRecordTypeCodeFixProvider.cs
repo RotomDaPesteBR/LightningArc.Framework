@@ -69,7 +69,9 @@ public class ValueObjectRecordTypeCodeFixProvider : CodeFixProvider
             || (m is MethodDeclarationSyntax gh && IsParameterlessGetHashCodeOverride(gh))
             || (m is OperatorDeclarationSyntax od && od.OperatorToken.Text is "==" or "!=")
             || (m is ConstructorDeclarationSyntax cd && (cd.Body is not null || cd.ExpressionBody is not null)));
-        if (hasCustomEquality)
+        // A primary constructor's parameters would become public record properties, with
+        // Deconstruct and ToString entries the class never had.
+        if (hasCustomEquality || declaration.ParameterList != null)
         {
             return;
         }
@@ -88,11 +90,11 @@ public class ValueObjectRecordTypeCodeFixProvider : CodeFixProvider
         }
 
         // Only this declaration is rewritten, so other partial parts would still say
-        // `class` (CS0261). Records also reserve `Clone` (CS8859) and constrain
+        // `class` (CS0261). Records also reserve some member names and constrain
         // `Equals(Self)`.
         if (
             symbol.DeclaringSyntaxReferences.Length > 1
-            || symbol.GetMembers("Clone").Length > 0
+            || HasReservedMember(symbol)
             || HasRejectedSelfEquals(symbol)
         )
         {
@@ -123,6 +125,27 @@ public class ValueObjectRecordTypeCodeFixProvider : CodeFixProvider
             diagnostic
         );
     }
+
+    /// <summary>
+    /// True when <paramref name="type"/> declares a member that collides with one a record
+    /// synthesizes: any <c>Clone</c>, <c>EqualityContract</c> or <c>PrintMembers</c>, or a
+    /// <c>ToString()</c>, <c>GetHashCode()</c> or <c>Equals(object)</c> that is not an
+    /// override method. Other overloads of those three names are allowed.
+    /// </summary>
+    private static bool HasReservedMember(INamedTypeSymbol type) =>
+        type.GetMembers()
+            .Any(member =>
+                member.Name switch
+                {
+                    "Clone" or "EqualityContract" or "PrintMembers" => true,
+                    "ToString" or "GetHashCode" => member is not IMethodSymbol method
+                        || method is { Arity: 0, Parameters.Length: 0, IsOverride: false },
+                    "Equals" => member is not IMethodSymbol method
+                        || method is { Arity: 0, Parameters.Length: 1, IsOverride: false }
+                            && method.Parameters[0].Type.SpecialType == SpecialType.System_Object,
+                    _ => false,
+                }
+            );
 
     /// <summary>
     /// True when <paramref name="type"/> declares an <c>Equals(Self)</c> that a record would
