@@ -292,6 +292,7 @@ public class MissingReleaseConnectionTests
 
         await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
     }
+
     [Test]
     public async Task Release_Of_Different_Local_Reports()
     {
@@ -312,6 +313,7 @@ public class MissingReleaseConnectionTests
 
         await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
     }
+
     [Test]
     public async Task Both_Released_No_Diagnostic()
     {
@@ -336,6 +338,7 @@ public class MissingReleaseConnectionTests
 
         await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
     }
+
     [Test]
     public async Task Assigned_Local_Released_No_Diagnostic()
     {
@@ -355,6 +358,7 @@ public class MissingReleaseConnectionTests
 
         await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
     }
+
     [Test]
     public async Task Assigned_Local_Not_Released_Reports()
     {
@@ -375,6 +379,7 @@ public class MissingReleaseConnectionTests
 
         await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
     }
+
     [Test]
     public async Task Parenthesized_And_NullForgiven_Release_No_Diagnostic()
     {
@@ -399,6 +404,7 @@ public class MissingReleaseConnectionTests
 
         await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
     }
+
     [Test]
     public async Task ConfiguredAwait_Release_Of_Different_Local_Reports()
     {
@@ -466,6 +472,94 @@ public class MissingReleaseConnectionTests
                 {
                     var c = await GetConnectionAsync().ConfigureAwait(false);
                     return c;
+                }
+            }
+            """;
+
+        await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
+    }
+
+    [Test]
+    public async Task Cast_Acquisition_Release_Of_Different_Local_Reports()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class MyRepository() : RepositoryBase(null!)
+            {
+                public void DoWork()
+                {
+                    var a = (DbConnection)[|GetConnection()|];
+                    DbConnection? other = null;
+                    try { }
+                    finally { ReleaseConnection(other); }
+                }
+            }
+            """;
+
+        await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
+    }
+
+    [Test]
+    public async Task NullForgiven_Acquisition_Release_Of_Different_Local_Reports()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class MyRepository() : RepositoryBase(null!)
+            {
+                public void DoWork()
+                {
+                    var a = [|GetConnection()|]!;
+                    DbConnection? other = null;
+                    try { }
+                    finally { ReleaseConnection(other); }
+                }
+            }
+            """;
+
+        await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
+    }
+
+    [Test]
+    public async Task Parenthesized_Await_Acquisition_Release_Of_Different_Local_Reports()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class MyRepository() : RepositoryBase(null!)
+            {
+                public async Task DoWorkAsync()
+                {
+                    var a = (await [|GetConnectionAsync()|]);
+                    DbConnection? other = null;
+                    try { }
+                    finally { ReleaseConnection(other); }
+                }
+            }
+            """;
+
+        await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
+    }
+
+    [Test]
+    public async Task Cast_And_As_Release_No_Diagnostic()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class MyRepository() : RepositoryBase(null!)
+            {
+                public void DoWork()
+                {
+                    var a = GetConnection();
+                    var b = GetConnection();
+                    try { }
+                    finally
+                    {
+                        ReleaseConnection((DbConnection)a);
+                        ReleaseConnection(b as DbConnection);
+                    }
                 }
             }
             """;

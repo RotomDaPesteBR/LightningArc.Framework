@@ -187,6 +187,8 @@ public class MissingReleaseConnectionAnalyzer : DiagnosticAnalyzer
     /// Gets the local that receives the result of <paramref name="invocation"/>: true when the
     /// invocation, optionally under <c>await</c> (with or without <c>ConfigureAwait</c>), is the
     /// initializer of a local declarator or the right-hand side of a simple assignment to a local.
+    /// Casts, parentheses and <c>!</c> around that value are ignored. When this returns false,
+    /// <paramref name="local"/> is null.
     /// </summary>
     internal static bool TryGetAcquiredLocal(
         InvocationExpressionSyntax invocation,
@@ -195,6 +197,15 @@ public class MissingReleaseConnectionAnalyzer : DiagnosticAnalyzer
     )
     {
         ExpressionSyntax value = UnwrapAwait(invocation);
+
+        // `(SqlConnection)x`, `(x)` and `x!` still hand the same connection to the local.
+        while (
+            value.Parent is ExpressionSyntax wrapper
+            && UnwrapValuePreserving(wrapper) == value
+        )
+        {
+            value = wrapper;
+        }
 
         ISymbol? target = value.Parent switch
         {
@@ -323,6 +334,21 @@ public class MissingReleaseConnectionAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
+    /// <summary>
+    /// Returns the operand of a cast, parenthesized or null-forgiving expression, or null when
+    /// <paramref name="expression"/> is none of those.
+    /// </summary>
+    private static ExpressionSyntax? UnwrapValuePreserving(ExpressionSyntax expression) =>
+        expression switch
+        {
+            ParenthesizedExpressionSyntax parenthesized => parenthesized.Expression,
+            CastExpressionSyntax cast => cast.Expression,
+            PostfixUnaryExpressionSyntax postfix
+                when postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression) =>
+                postfix.Operand,
+            _ => null,
+        };
+
     private static bool ReleasesLocal(
         InvocationExpressionSyntax release,
         SemanticModel semanticModel,
@@ -331,24 +357,20 @@ public class MissingReleaseConnectionAnalyzer : DiagnosticAnalyzer
     {
         ExpressionSyntax? argument = release.ArgumentList.Arguments.FirstOrDefault()?.Expression;
 
-        // `(c)` and `c!` still pass the same local.
-        while (true)
+        // `(c)`, `c!`, `(DbConnection)c` and `c as DbConnection` still pass the same local.
+        while (argument != null)
         {
-            if (argument is ParenthesizedExpressionSyntax parenthesized)
-            {
-                argument = parenthesized.Expression;
-            }
-            else if (
-                argument is PostfixUnaryExpressionSyntax postfix
-                && postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression)
-            )
-            {
-                argument = postfix.Operand;
-            }
-            else
+            ExpressionSyntax? inner =
+                argument is BinaryExpressionSyntax binary
+                && binary.IsKind(SyntaxKind.AsExpression)
+                    ? binary.Left
+                    : UnwrapValuePreserving(argument);
+            if (inner == null)
             {
                 break;
             }
+
+            argument = inner;
         }
 
         return argument != null
