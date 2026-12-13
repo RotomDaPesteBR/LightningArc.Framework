@@ -157,7 +157,7 @@ internal static class ConnectionEscape
         }
     }
 
-    // A value may only be stored in a local of the statements, or in a member of one.
+    // A value may only be stored in a local of the statements, or in a member of a new one.
     private static bool Stores(
         AssignmentExpressionSyntax assignment,
         IReadOnlyList<StatementSyntax> statements,
@@ -195,6 +195,15 @@ internal static class ConnectionEscape
         else if (target is MemberAccessExpressionSyntax member)
         {
             target = member.Expression;
+
+            // Any other local may be an alias of an object that outlives the statements.
+            if (
+                model.GetSymbolInfo(target).Symbol is not ILocalSymbol owner
+                || !IsNewObject(owner, statements, tracked, model)
+            )
+            {
+                return true;
+            }
         }
 
         if (
@@ -209,6 +218,73 @@ internal static class ConnectionEscape
 
         tracked.Add(local);
         return false;
+    }
+
+    // Declared with 'new ...' or a call on a tracked value, and never assigned again.
+    private static bool IsNewObject(
+        ILocalSymbol local,
+        IReadOnlyList<StatementSyntax> statements,
+        HashSet<ISymbol> tracked,
+        SemanticModel model
+    )
+    {
+        // foreach and pattern variables have no declarator.
+        if (
+            local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax()
+                is not VariableDeclaratorSyntax { Initializer.Value: { } value }
+        )
+        {
+            return false;
+        }
+
+        while (true)
+        {
+            ExpressionSyntax? inner = value switch
+            {
+                ParenthesizedExpressionSyntax parenthesized => parenthesized.Expression,
+                CastExpressionSyntax cast => cast.Expression,
+                PostfixUnaryExpressionSyntax postfix => postfix.Operand,
+                AwaitExpressionSyntax awaited => awaited.Expression,
+                InvocationExpressionSyntax
+                {
+                    Expression: MemberAccessExpressionSyntax
+                    {
+                        Name.Identifier.ValueText: "ConfigureAwait"
+                    } configured
+                } => configured.Expression,
+                _ => null,
+            };
+
+            if (inner == null)
+            {
+                break;
+            }
+
+            value = inner;
+        }
+
+        bool isNew =
+            value is BaseObjectCreationExpressionSyntax
+            || value
+                is InvocationExpressionSyntax
+                {
+                    Expression: MemberAccessExpressionSyntax call
+                }
+                && Holds(call.Expression, tracked, model);
+
+        return isNew
+            && !statements
+                .SelectMany(s => s.DescendantNodes())
+                .OfType<AssignmentExpressionSyntax>()
+                .SelectMany(a => a.Left.DescendantNodesAndSelf())
+                .Any(target =>
+                    target is IdentifierNameSyntax
+                    && target.Parent is not MemberAccessExpressionSyntax
+                    && SymbolEqualityComparer.Default.Equals(
+                        model.GetSymbolInfo(target).Symbol,
+                        local
+                    )
+                );
     }
 
     // Collections, fields, properties, parameters and ref/out arguments can all keep a value.

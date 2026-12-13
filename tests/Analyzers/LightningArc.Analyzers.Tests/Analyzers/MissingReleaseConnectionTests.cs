@@ -839,6 +839,7 @@ public class MissingReleaseConnectionTests
         private Cache Shared { get; } = new();
         private DbConnection _shared = null!;
         private Cmd _command = new();
+        private Cmd[] _commands = [];
 
 
         """;
@@ -920,6 +921,19 @@ public class MissingReleaseConnectionTests
     [Arguments(
         "void M() { var c = [|GetConnection()|]; System.GC.KeepAlive(new Cmd { Connection = c }); }"
     )]
+    // The member assigned to may belong to an object that outlives the statements.
+    [Arguments(
+        "void M() { var c = [|GetConnection()|]; var x = _command; x.Connection = c; }"
+    )]
+    [Arguments(
+        "void M() { var c = [|GetConnection()|]; foreach (var x in _commands) x.Connection = c; }"
+    )]
+    [Arguments(
+        "void M() { var c = [|GetConnection()|]; var x = new Cmd(); x = _command; x.Connection = c; }"
+    )]
+    [Arguments(
+        "void M() { var c = [|GetConnection()|]; foreach (var x in new[] { new Cmd() }) x.Connection = c; }"
+    )]
     public async Task Not_Offered_When_Connection_May_Still_Be_Used(string member)
     {
         IReadOnlyList<string> keys = await OfferedKeysWithSupportAsync(member);
@@ -953,6 +967,11 @@ public class MissingReleaseConnectionTests
     [Arguments(
         "void M() { var c = [|GetConnection()|]; using var x = new Cmd(\"x\", c); x.ExecuteNonQuery(); }"
     )]
+    [Arguments(
+        "void M() { var c = [|GetConnection()|]; var x = c.CreateCommand(); x.Connection = c; }"
+    )]
+    [Arguments("void M() { var c = [|GetConnection()|]; var x = new Cmd(); x.Connection = c; }")]
+    [Arguments("void M() { var c = [|GetConnection()|]; Cmd x = new(); x.Connection = c; }")]
     public async Task Offered_When_Connection_Is_Done_With_By_The_End(string member)
     {
         IReadOnlyList<string> keys = await OfferedKeysWithSupportAsync(member);
