@@ -1,3 +1,4 @@
+using System;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -31,8 +32,9 @@ internal static class UsingDirectives
 
     /// <summary>
     /// Adds <c>using <paramref name="namespaceName"/>;</c> after the last compilation-unit
-    /// <c>using</c>. It goes before the first one when the last sits in a conditional
-    /// (<c>#if</c>) region, and at the top of the file, below its header, when there is none.
+    /// <c>using</c>. When the last sits in a conditional (<c>#if</c>) region it goes before the
+    /// first one that is not a <c>global using</c>, and at the top of the file, below its
+    /// header, when there is none.
     /// </summary>
     /// <param name="root">The compilation unit to edit.</param>
     /// <param name="namespaceName">The namespace to import.</param>
@@ -57,7 +59,7 @@ internal static class UsingDirectives
             .NormalizeWhitespace()
             .WithTrailingTrivia(endOfLine);
 
-        if (root.Usings.Count > 0 && !IsConditional(root, root.Usings.Last()))
+        if (root.Usings.Count > 0 && ConditionalDepth(root, root.Usings.Last()) == 0)
         {
             UsingDirectiveSyntax last = root.Usings.Last();
 
@@ -79,9 +81,24 @@ internal static class UsingDirectives
             directive = directive.WithTrailingTrivia(endOfLine, endOfLine);
         }
 
-        // Externs must stay first; without them the file header belongs to the first token.
-        if (root.Externs.Count == 0)
+        // `global using` directives must precede all others.
+        int index = root.Usings.TakeWhile(u => u.GlobalKeyword.RawKind != 0).Count();
+
+        if (index > 0)
         {
+            // Close the region the preceding directive is in before adding the new one.
+            UsingDirectiveSyntax previous = root.Usings[index - 1];
+            SyntaxToken next = previous.GetLastToken().GetNextToken(includeZeroWidth: true);
+            int length = RegionEnd(next.LeadingTrivia, ConditionalDepth(root, previous));
+            directive = directive.WithLeadingTrivia(next.LeadingTrivia.Take(length));
+            root = root.ReplaceToken(
+                next,
+                next.WithLeadingTrivia(next.LeadingTrivia.Skip(length))
+            );
+        }
+        else if (root.Externs.Count == 0)
+        {
+            // Externs must stay first; without them the file header belongs to the first token.
             SyntaxToken first = root.GetFirstToken(includeZeroWidth: true);
             int length = HeaderLength(first.LeadingTrivia);
             directive = directive.WithLeadingTrivia(first.LeadingTrivia.Take(length));
@@ -91,10 +108,14 @@ internal static class UsingDirectives
             );
         }
 
-        return root.WithUsings(root.Usings.Insert(0, directive));
+        return root.WithUsings(root.Usings.Insert(index, directive));
     }
 
-    private static bool IsConditional(CompilationUnitSyntax root, UsingDirectiveSyntax directive)
+    // The number of `#if` regions open where the directive starts.
+    private static int ConditionalDepth(
+        CompilationUnitSyntax root,
+        UsingDirectiveSyntax directive
+    )
     {
         int depth = 0;
 
@@ -115,13 +136,95 @@ internal static class UsingDirectives
             }
         }
 
-        return depth > 0;
+        return depth;
     }
+
+    // The number of leading trivia up to the `#endif` that closes the outermost of `depth`
+    // open regions; 0 when nothing is open or the regions do not close here.
+    private static int RegionEnd(SyntaxTriviaList trivia, int depth)
+    {
+        for (int i = 0; depth > 0 && i < trivia.Count; i++)
+        {
+            if (trivia[i].IsKind(SyntaxKind.IfDirectiveTrivia))
+            {
+                depth++;
+            }
+            else if (trivia[i].IsKind(SyntaxKind.EndIfDirectiveTrivia) && --depth == 0)
+            {
+                return i + 1;
+            }
+        }
+
+        return 0;
+    }
+
+    // `#define` and `#undef` are errors after the first token, so nothing may be inserted above
+    // one, nor inside the region that holds it. Inactive code counts: another build
+    // configuration may compile it.
+    private static int SymbolDirectivesLength(SyntaxTriviaList trivia)
+    {
+        int length = 0;
+        int depth = 0;
+        bool closing = false;
+
+        for (int i = 0; i < trivia.Count; i++)
+        {
+            switch (trivia[i].Kind())
+            {
+                case SyntaxKind.IfDirectiveTrivia:
+                case SyntaxKind.RegionDirectiveTrivia:
+                    depth++;
+                    break;
+
+                case SyntaxKind.EndIfDirectiveTrivia:
+                case SyntaxKind.EndRegionDirectiveTrivia:
+                    depth--;
+
+                    if (closing && depth == 0)
+                    {
+                        length = i + 1;
+                        closing = false;
+                    }
+
+                    break;
+
+                case SyntaxKind.DefineDirectiveTrivia:
+                case SyntaxKind.UndefDirectiveTrivia:
+                case SyntaxKind.DisabledTextTrivia when DefinesSymbols(trivia[i]):
+                    length = i + 1;
+                    closing = depth > 0;
+                    break;
+            }
+        }
+
+        // The blank lines that follow belong to the header too.
+        while (
+            length > 0
+            && length < trivia.Count
+            && trivia[length].IsKind(SyntaxKind.EndOfLineTrivia)
+        )
+        {
+            length++;
+        }
+
+        return length;
+    }
+
+    private static bool DefinesSymbols(SyntaxTrivia disabledText) =>
+        disabledText
+            .ToString()
+            .Split('\n')
+            .Select(line => line.TrimStart())
+            .Any(line => line.StartsWith("#define ") || line.StartsWith("#undef "));
 
     // How much of the file's leading trivia has to stay above a directive inserted at the top:
     // everything up to the last blank line, plus directives that configure the whole file. Doc
-    // comments, regions, conditional blocks and comments attached to the code stay with it.
-    private static int HeaderLength(SyntaxTriviaList trivia)
+    // comments, regions, conditional blocks and comments attached to the code stay with it,
+    // unless a `#define` or `#undef` further down forces them up.
+    private static int HeaderLength(SyntaxTriviaList trivia) =>
+        Math.Max(FileHeaderLength(trivia), SymbolDirectivesLength(trivia));
+
+    private static int FileHeaderLength(SyntaxTriviaList trivia)
     {
         int length = 0;
         bool lineHasContent = false;
@@ -136,8 +239,6 @@ internal static class UsingDirectives
                 case SyntaxKind.RegionDirectiveTrivia:
                     return length;
 
-                case SyntaxKind.DefineDirectiveTrivia:
-                case SyntaxKind.UndefDirectiveTrivia:
                 case SyntaxKind.NullableDirectiveTrivia:
                 case SyntaxKind.PragmaWarningDirectiveTrivia:
                 case SyntaxKind.PragmaChecksumDirectiveTrivia:

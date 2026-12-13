@@ -187,4 +187,90 @@ public class UsingDirectivesTests
 
             """
         );
+
+    [Test]
+    public async Task Define_After_A_Region_Stays_Above() =>
+        await VerifyAsync(
+            """
+            #region License
+            #endregion
+            #define FOO
+
+
+            """,
+            $$"""
+            #region License
+            #endregion
+            #define FOO
+
+            {{Added}}
+
+
+            """
+        );
+
+    [Test]
+    [Arguments("true")]
+    [Arguments("NOT_DEFINED")]
+    public async Task Conditional_Define_Stays_Above_With_Its_Region(string condition) =>
+        await VerifyAsync(
+            $$"""
+            #if {{condition}}
+            #undef FOO
+            #endif
+
+
+            """,
+            $$"""
+            #if {{condition}}
+            #undef FOO
+            #endif
+
+            {{Added}}
+
+
+            """
+        );
+
+    [Test]
+    public async Task New_Using_Goes_After_Global_Usings() =>
+        await VerifyAsync(
+            """
+            global using System;
+            #if true
+            using System.Linq;
+            #endif
+
+
+            """,
+            $$"""
+            global using System;
+            {{Added}}
+            #if true
+            using System.Linq;
+            #endif
+
+
+            """
+        );
+
+    [Test]
+    public async Task New_Using_Goes_After_A_Conditional_Global_Using_Region() =>
+        await VerifyAsync(
+            """
+            #if true
+            global using System;
+            #endif
+
+
+            """,
+            $$"""
+            #if true
+            global using System;
+            #endif
+            {{Added}}
+
+
+            """
+        );
 }
