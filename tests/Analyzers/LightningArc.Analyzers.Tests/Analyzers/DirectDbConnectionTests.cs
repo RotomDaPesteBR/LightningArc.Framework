@@ -47,6 +47,66 @@ public class DirectDbConnectionTests
     }
 
     [Test]
+    public async Task Unrelated_Type_Named_DbConnection_Not_Reported()
+    {
+        const string code = """
+            using LightningArc.Data.ADO.Repositories;
+
+            namespace Other
+            {
+                public class DbConnection { }
+            }
+
+            public class MyRepository : RepositoryBase
+            {
+                public MyRepository() : base((System.Data.Common.DbConnection)null!, (System.Data.Common.DbTransaction)null!) {}
+
+                public void DoWork()
+                {
+                    var conn = new Other.DbConnection();
+                }
+            }
+            """;
+
+        await AnalyzerVerifier<DirectDbConnectionAnalyzer>.VerifyAnalyzerAsync(code);
+    }
+
+    [Test]
+    public async Task IDbConnection_Implementation_Reported()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            public class CustomConnection : IDbConnection
+            {
+                public string ConnectionString { get; set; } = "";
+                public int ConnectionTimeout => 0;
+                public string Database => "";
+                public ConnectionState State => ConnectionState.Closed;
+                public IDbTransaction BeginTransaction() => throw new System.NotImplementedException();
+                public IDbTransaction BeginTransaction(IsolationLevel il) => throw new System.NotImplementedException();
+                public void ChangeDatabase(string databaseName) { }
+                public void Close() { }
+                public IDbCommand CreateCommand() => throw new System.NotImplementedException();
+                public void Open() { }
+                public void Dispose() { }
+            }
+
+            public class MyRepository : RepositoryBase
+            {
+                public MyRepository() : base((DbConnection)null!, (DbTransaction)null!) {}
+
+                public void DoWork()
+                {
+                    var conn = [|new CustomConnection()|];
+                }
+            }
+            """;
+
+        await AnalyzerVerifier<DirectDbConnectionAnalyzer>.VerifyAnalyzerAsync(code);
+    }
+
+    [Test]
     public async Task GetConnection_In_Repository_Should_Not_Report_Diagnostic()
     {
         const string code = $$"""

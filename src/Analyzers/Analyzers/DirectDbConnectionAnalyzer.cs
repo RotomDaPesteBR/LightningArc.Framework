@@ -46,8 +46,24 @@ public class DirectDbConnectionAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
+            INamedTypeSymbol? dbConnection = compilationContext.Compilation.GetTypeByMetadataName(
+                "System.Data.Common.DbConnection"
+            );
+            INamedTypeSymbol? dbConnectionInterface =
+                compilationContext.Compilation.GetTypeByMetadataName("System.Data.IDbConnection");
+            if (dbConnection == null && dbConnectionInterface == null)
+            {
+                return;
+            }
+
             compilationContext.RegisterSyntaxNodeAction(
-                nodeContext => AnalyzeObjectCreation(nodeContext, recognizer),
+                nodeContext =>
+                    AnalyzeObjectCreation(
+                        nodeContext,
+                        recognizer,
+                        dbConnection,
+                        dbConnectionInterface
+                    ),
                 SyntaxKind.ObjectCreationExpression
             );
         });
@@ -55,7 +71,9 @@ public class DirectDbConnectionAnalyzer : DiagnosticAnalyzer
 
     private static void AnalyzeObjectCreation(
         SyntaxNodeAnalysisContext context,
-        RepositoryTypeRecognizer recognizer
+        RepositoryTypeRecognizer recognizer,
+        INamedTypeSymbol? dbConnection,
+        INamedTypeSymbol? dbConnectionInterface
     )
     {
         ObjectCreationExpressionSyntax objectCreation = (ObjectCreationExpressionSyntax)
@@ -84,7 +102,7 @@ public class DirectDbConnectionAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        if (IsDbConnectionType(typeInfo.Type))
+        if (IsDbConnectionType(typeInfo.Type, dbConnection, dbConnectionInterface))
         {
             context.ReportDiagnostic(
                 Diagnostic.Create(Rule, objectCreation.GetLocation(), typeInfo.Type.Name)
@@ -92,19 +110,23 @@ public class DirectDbConnectionAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private static bool IsDbConnectionType(ITypeSymbol type)
+    private static bool IsDbConnectionType(
+        ITypeSymbol type,
+        INamedTypeSymbol? dbConnection,
+        INamedTypeSymbol? dbConnectionInterface
+    )
     {
-        var current = type;
-        while (current != null)
+        for (ITypeSymbol? current = type; current != null; current = current.BaseType)
         {
-            // Full metadata name for System.Data.Common.DbConnection
-            if (current.Name == "DbConnection" || current.Name == "IDbConnection")
+            if (SymbolEqualityComparer.Default.Equals(current, dbConnection))
             {
                 return true;
             }
-
-            current = current.BaseType;
         }
-        return false;
+
+        // Interfaces never appear in the base-type chain.
+        return type.AllInterfaces.Any(i =>
+            SymbolEqualityComparer.Default.Equals(i, dbConnectionInterface)
+        );
     }
 }

@@ -4,7 +4,7 @@
 
 ## What it detects
 
-A `new <DbConnection subtype>(...)` (any type deriving from `System.Data.Common.DbConnection`/`IDbConnection`) inside a `RepositoryBase`-derived class. Repositories must acquire connections via `GetConnection()`/`GetConnectionAsync()` so connection management stays centralized.
+A `new <connection type>(...)` (any type deriving from `System.Data.Common.DbConnection` or implementing `System.Data.IDbConnection`) inside a `RepositoryBase`-derived class. Repositories must acquire connections via `GetConnection()`/`GetConnectionAsync()` so connection management stays centralized.
 
 ## ❌ Bad
 
@@ -52,7 +52,7 @@ dotnet_diagnostic.LARC042.severity = none
 
 ## Scope & limitations
 
-Only object-creation expressions whose type walks up to `DbConnection`/`IDbConnection` count, and only inside a class that symbol-derives from `RepositoryBase`. Instantiation anywhere else (tests, factories, composition roots) is out of scope.
+Only object-creation expressions whose type derives from `System.Data.Common.DbConnection` or implements `System.Data.IDbConnection` count (matched by symbol, so an unrelated type that merely has the same name is ignored), and only inside a class that symbol-derives from `RepositoryBase`. Instantiation anywhere else (tests, factories, composition roots) is out of scope. Target-typed creation (`SqlConnection conn = new(cs);`) is not detected.
 
 ## Related
 
