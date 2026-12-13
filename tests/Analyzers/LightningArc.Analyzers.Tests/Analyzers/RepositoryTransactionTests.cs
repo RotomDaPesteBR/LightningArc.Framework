@@ -309,6 +309,26 @@ public class RepositoryTransactionTests
     }
 
     [Test]
+    [Arguments("var conn = other?.GetConnection(); await [|conn!.QueryAsync(\"SELECT 1\")|];")]
+    [Arguments("await [|(other?.GetConnection() ?? own).QueryAsync(\"SELECT 1\")|];")]
+    public async Task Call_On_A_Null_Conditional_Factory_Connection_Should_Not_Offer_A_Fix(
+        string body
+    )
+    {
+        var keys = await CodeFixProbe.GetOfferedKeysAsync<
+            RepositoryTransactionAnalyzer,
+            RepositoryTransactionCodeFixProvider
+        >(
+            Repository(
+                TypeMatchedStub,
+                $$"""public async Task DoWork(LightningArc.Data.ADO.Factories.IConnectionFactory? other, IDbConnection own) { {{body}} }"""
+            )
+        );
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
     public async Task Call_On_A_Custom_Factory_Connection_Should_Not_Offer_A_Fix()
     {
         var keys = await CodeFixProbe.GetOfferedKeysAsync<

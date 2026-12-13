@@ -322,13 +322,14 @@ public class RepositoryNeverUsesTransactionTests
     [Test]
     [Arguments("var other = GetConnection(_other);")]
     [Arguments("using var other = new FakeConnection();")]
+    [Arguments("var other = _other?.GetConnection();")]
     public async Task Fix_Skips_Calls_On_A_Foreign_Connection(string declaration)
     {
         string source = $$"""
             public async Task Load(IDbConnection conn)
                 {
                     {{declaration}}
-                    await other.QueryAsync("SELECT 1");
+                    await other!.QueryAsync("SELECT 1");
                     await conn.QueryAsync("SELECT 2");
                 }
             """;
@@ -381,6 +382,8 @@ public class RepositoryNeverUsesTransactionTests
     [Arguments("""var c = n > 0 ? conn : new FakeConnection(); c.QueryAsync("x");""")]
     [Arguments("""DbStubs.QueryAsync(_shared, "x");""")]
     [Arguments("""DbStubs.QueryAsync(sql: "x", connection: GetConnection(_other));""")]
+    [Arguments("""var c = _other?.GetConnection(); c!.QueryAsync("x");""")]
+    [Arguments("""(_other?.GetConnection() ?? conn).QueryAsync("x");""")]
     public async Task Foreign_Connection_Should_Not_Offer_A_Fix(string body)
     {
         var keys = await GetOfferedKeysAsync(

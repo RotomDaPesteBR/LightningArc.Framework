@@ -109,6 +109,8 @@ internal static class ForeignConnection
                 return switchExpression.Arms.Any(arm => Check(arm.Expression));
             case AssignmentExpressionSyntax assignment:
                 return Check(assignment.Right);
+            case ConditionalAccessExpressionSyntax conditionalAccess:
+                return Check(conditionalAccess.WhenNotNull);
             case AwaitExpressionSyntax awaitExpression:
                 return Check(awaitExpression.Expression);
             case InvocationExpressionSyntax
