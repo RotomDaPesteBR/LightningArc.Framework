@@ -83,6 +83,8 @@ if (!result) { /* Failure */ }
 
 ### Deconstruction
 
+An alternative to [safe access](#safe-access-preferred):
+
 ```csharp
 // For Result<T>
 var (isSuccess, value, error) = result;
@@ -90,6 +92,8 @@ var (isSuccess, value, error) = result;
 // For Error
 var (code, message, details) = error;
 ```
+
+The deconstructed `value` is `TValue?` and is not flow-correlated with `isSuccess`. The recommended access is `TryGetValue` / `TryGetError`.
 
 ### Pattern Matching
 

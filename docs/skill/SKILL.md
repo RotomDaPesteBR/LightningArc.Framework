@@ -14,7 +14,7 @@ This skill provides the architectural constraints, coding standards, and API ref
 3.  **Explicit over Implicit**: Prefer `Match` or `Bind` over manual `IsSuccess` checks where possible to maintain functional purity.
 4.  **Modern C# Ergnonomics**: Leverage the library's syntactic sugar:
     *   `if (result)` instead of `if (result.IsSuccess)`.
-    *   Deconstruction: `var (success, value, error) = result;`.
+    *   Deconstruction as an alternative: `var (success, value, error) = result;`. `value` is `TValue?` and not flow-correlated with `success`; `TryGetValue` / `TryGetError` are the recommended access.
     *   Error Aggregation: `error1 + error2`.
 5.  **Async by Default**: Use `async`/`await` and `GetConnectionAsync` for data access.
 6.  **Analyzers**: LARC rules are enforced at compile time. See `docs/analyzers/` for rule details.

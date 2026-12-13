@@ -19,12 +19,13 @@ if (!result) { /* Failure path */ }
 ```
 
 ### Deconstruction
-Positionally extract values:
+As an alternative, positionally extract values:
 ```csharp
 var (isSuccess, value, error) = result; // For Result<T>
 var (isSuccess, error) = result;        // For Result
 var (code, message, details) = error;   // For Error
 ```
+The deconstructed `value` is `TValue?` and is not flow-correlated with `isSuccess`. The recommended access is `TryGetValue` / `TryGetError`.
 
 ### Error Aggregation
 Combine multiple errors using the `+` operator:

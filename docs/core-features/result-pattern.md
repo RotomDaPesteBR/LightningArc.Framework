@@ -32,7 +32,7 @@ if (!result) { /* Failure */ }
 
 ### 2.2. Deconstruction
 
-Extract result values positionally:
+As an alternative, you can extract result values positionally:
 
 ```csharp
 // For Result<T>
@@ -40,6 +40,15 @@ var (isSuccess, value, error) = result;
 
 // For Error
 var (code, message, details) = error;
+```
+
+The deconstructed `value` is `TValue?` and is not flow-correlated with `isSuccess`: checking `isSuccess` does not tell the compiler that `value` is non-null. The recommended access is [`TryGetValue` / `TryGetError`](#23-safe-access-trygetvalue--trygeterror).
+
+ReSharper may suggest "Use deconstruction" on `Result<T>` usage. To keep it as an Alt+Enter action instead of a suggestion, add this to your `.editorconfig`:
+
+```ini
+[*]
+resharper_use_deconstruction_highlighting = hint
 ```
 
 ### 2.3. Safe Access (TryGetValue / TryGetError)
