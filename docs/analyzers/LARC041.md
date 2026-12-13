@@ -6,6 +6,8 @@
 
 A Dapper (`Query`/`QueryAsync`/`Execute`/`ExecuteAsync`/`QuerySingle*`/`QueryFirst*`) or `DbConnection` operation call inside a `RepositoryBase`-derived class that does not pass the `Transaction` property. Without it the operation runs outside the ambient unit-of-work transaction.
 
+The warning marks only the method name (`QueryAsync` in `conn.QueryAsync<User>(sql)`).
+
 ## ❌ Bad
 
 ```csharp

@@ -29,7 +29,7 @@ public class ReleaseConnectionNullArgumentTests
             {
                 public void DoWork()
                 {
-                    [|ReleaseConnection(null)|];
+                    ReleaseConnection([|null|]);
                 }
             }
             """;
@@ -47,7 +47,7 @@ public class ReleaseConnectionNullArgumentTests
             {
                 public void DoWork()
                 {
-                    [|ReleaseConnection(default)|];
+                    ReleaseConnection([|default|]);
                 }
             }
             """;
@@ -88,7 +88,7 @@ public class ReleaseConnectionNullArgumentTests
             {
                 public void DoWork()
                 {
-                    [|ReleaseConnection(null)|];
+                    ReleaseConnection([|null|]);
                 }
             }
             """;
@@ -108,7 +108,7 @@ public class ReleaseConnectionNullArgumentTests
                 {
                     var conn = GetConnection();
                     try { }
-                    finally { [|ReleaseConnection(null)|]; }
+                    finally { ReleaseConnection([|null|]); }
                 }
             }
             """;
@@ -146,7 +146,7 @@ public class ReleaseConnectionNullArgumentTests
                 {
                     var conn = await GetConnectionAsync();
                     try { }
-                    finally { [|ReleaseConnection(default)|]; }
+                    finally { ReleaseConnection([|default|]); }
                 }
             }
             """;
@@ -279,6 +279,26 @@ public class ReleaseConnectionNullArgumentTests
                 public void DoWork()
                 {
                     ReleaseConnection(null);
+                }
+            }
+            """;
+
+        await AnalyzerVerifier<ReleaseConnectionNullArgumentAnalyzer>.VerifyAnalyzerAsync(code);
+    }
+
+    [Test]
+    public async Task Multiline_Call_Diagnostic_Marks_Only_The_Null_Argument()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class MyRepository() : RepositoryBase(null!)
+            {
+                public void DoWork()
+                {
+                    ReleaseConnection(
+                        [|null|]
+                    );
                 }
             }
             """;

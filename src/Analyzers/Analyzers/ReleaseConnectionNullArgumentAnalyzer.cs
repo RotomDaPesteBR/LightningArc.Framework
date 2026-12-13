@@ -110,8 +110,14 @@ public class ReleaseConnectionNullArgumentAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        Diagnostic diagnostic = Diagnostic.Create(Rule, invocation.GetLocation());
-        context.ReportDiagnostic(diagnostic);
+        // Only the argument is marked; the code fix finds the call in the additional location.
+        context.ReportDiagnostic(
+            Diagnostic.Create(
+                Rule,
+                arg.Expression.GetLocation(),
+                additionalLocations: [invocation.GetLocation()]
+            )
+        );
     }
 
     private static bool IsNullOrNullable(ExpressionSyntax expression)

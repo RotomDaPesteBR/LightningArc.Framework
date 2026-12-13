@@ -33,7 +33,7 @@ public class MinimalApiResultMappingTests
             {
                 void Main(IEndpointRouteBuilder app)
                 {
-                    app.MapGet("/test", [|() => Result.Success()|]);
+                    app.MapGet("/test", () [|=>|] Result.Success());
                 }
             }
             """;
@@ -105,7 +105,7 @@ public class MinimalApiResultMappingTests
             {
                 void Main(IEndpointRouteBuilder app)
                 {
-                    app.MapGet("/test", [|() => Result.Success()|]);
+                    app.MapGet("/test", () [|=>|] Result.Success());
                 }
             }
             """;
@@ -251,7 +251,7 @@ public class MinimalApiResultMappingTests
     [Test]
     public async Task Async_Await_Lambda_Fix_Parenthesizes() =>
         await VerifyFixAsync(
-            Handler(Usings, "[|async () => await GetAsync()|]"),
+            Handler(Usings, "async () [|=>|] await GetAsync()"),
             Handler(Usings, "async () => (await GetAsync()).ToEndpointResult()")
         );
 
@@ -260,7 +260,7 @@ public class MinimalApiResultMappingTests
         await VerifyFixAsync(
             Handler(
                 Usings,
-                "[|(bool f) => f ? Result.Success() : Result.Failure(Error.Application.Internal())|]"
+                "(bool f) [|=>|] f ? Result.Success() : Result.Failure(Error.Application.Internal())"
             ),
             Handler(
                 Usings,
@@ -280,7 +280,7 @@ public class MinimalApiResultMappingTests
             {
                 void Main(IEndpointRouteBuilder app)
                 {
-                    app.MapGet("/t", [|() => Result.Success()|]);
+                    app.MapGet("/t", () [|=>|] Result.Success());
                 }
             }
             """;
@@ -329,8 +329,8 @@ public class MinimalApiResultMappingTests
     }
 
     [Test]
-    [Arguments("(System.Func<Result>)([|() => Result.Success()|])")]
-    [Arguments("[|Result () => Result.Success()|]")]
+    [Arguments("(System.Func<Result>)(() [|=>|] Result.Success())")]
+    [Arguments("Result () [|=>|] Result.Success()")]
     public async Task Fix_Not_Offered_When_Lambda_Cannot_Be_Rewritten(string lambda)
     {
         var keys = await CodeFixProbe.GetOfferedKeysAsync<
@@ -353,8 +353,8 @@ public class MinimalApiResultMappingTests
             {
                 void Main(IEndpointRouteBuilder app)
                 {
-                    app.MapGet("/a", [|() => Result.Success()|]);
-                    app.MapGet("/b", [|() => Result.Success()|]);
+                    app.MapGet("/a", () [|=>|] Result.Success());
+                    app.MapGet("/b", () [|=>|] Result.Success());
                 }
             }
             """;
@@ -408,45 +408,45 @@ public class MinimalApiResultMappingTests
     [Test]
     public async Task Task_Result_Lambda_Reports() =>
         await AnalyzerVerifier<MinimalApiResultMappingAnalyzer>.VerifyAnalyzerAsync(
-            Handler(Usings, "[|() => GetAsync()|]")
+            Handler(Usings, "() [|=>|] GetAsync()")
         );
 
     [Test]
-    [Arguments("[|() => GetAsync()|]", "async () => (await GetAsync()).ToEndpointResult()")]
+    [Arguments("() [|=>|] GetAsync()", "async () => (await GetAsync()).ToEndpointResult()")]
     [Arguments(
-        "[|() => { return GetAsync(); }|]",
+        "() [|=>|] { return GetAsync(); }",
         "async () => { return (await GetAsync()).ToEndpointResult(); }"
     )]
     [Arguments(
-        "[|(int id) => GetAsync()|]",
+        "(int id) [|=>|] GetAsync()",
         "async (int id) => (await GetAsync()).ToEndpointResult()"
     )]
     [Arguments(
-        "[|static () => GetAsync()|]",
+        "static () [|=>|] GetAsync()",
         "static async () => (await GetAsync()).ToEndpointResult()"
     )]
     [Arguments(
-        "[|() => new ValueTask<Result>(Result.Success())|]",
+        "() [|=>|] new ValueTask<Result>(Result.Success())",
         "async () => (await new ValueTask<Result>(Result.Success())).ToEndpointResult()"
     )]
     [Arguments(
-        "[|() => Task.FromResult(Result.Success(1))|]",
+        "() [|=>|] Task.FromResult(Result.Success(1))",
         "async () => (await Task.FromResult(Result.Success(1))).ToEndpointResult()"
     )]
     [Arguments(
-        "[|(bool f) => f ? GetAsync() : GetAsync()|]",
+        "(bool f) [|=>|] f ? GetAsync() : GetAsync()",
         "async (bool f) => (await (f ? GetAsync() : GetAsync())).ToEndpointResult()"
     )]
     [Arguments(
-        "[|(bool f) => { if (f) { return GetAsync(); } return GetAsync(); }|]",
+        "(bool f) [|=>|] { if (f) { return GetAsync(); } return GetAsync(); }",
         "async (bool f) => { if (f) { return (await GetAsync()).ToEndpointResult(); } return (await GetAsync()).ToEndpointResult(); }"
     )]
     [Arguments(
-        "[|async () => { return await GetAsync(); }|]",
+        "async () [|=>|] { return await GetAsync(); }",
         "async () => { return (await GetAsync()).ToEndpointResult(); }"
     )]
     [Arguments(
-        "[|() => { return Result.Success(); }|]",
+        "() [|=>|] { return Result.Success(); }",
         "() => { return Result.Success().ToEndpointResult(); }"
     )]
     public async Task Task_Result_Fix(string lambda, string fixedLambda) =>
@@ -455,23 +455,23 @@ public class MinimalApiResultMappingTests
     [Test]
     public async Task FixAll_Adds_Async_To_Each_Multiline_Lambda() =>
         await VerifyFixAsync(
-            Handler(Usings, "[|() => GetAsync()|]);\n        app.MapGet(\"/b\",\n            [|() => GetAsync()|]"),
+            Handler(Usings, "() [|=>|] GetAsync());\n        app.MapGet(\"/b\",\n            () [|=>|] GetAsync()"),
             Handler(Usings, "async () => (await GetAsync()).ToEndpointResult());\n        app.MapGet(\"/b\",\n            async () => (await GetAsync()).ToEndpointResult()")
         );
 
     [Test]
-    [Arguments("[|() => { try { return GetAsync(); } finally { } }|]")]
+    [Arguments("() [|=>|] { try { return GetAsync(); } finally { } }")]
     [Arguments(
-        "[|() => { using var s = new System.IO.MemoryStream(); return GetAsync(); }|]"
+        "() [|=>|] { using var s = new System.IO.MemoryStream(); return GetAsync(); }"
     )]
     [Arguments(
-        "[|() => { using (new System.IO.MemoryStream()) { return GetAsync(); } }|]"
+        "() [|=>|] { using (new System.IO.MemoryStream()) { return GetAsync(); } }"
     )]
-    [Arguments("[|() => { lock (new object()) { return GetAsync(); } }|]")]
-    [Arguments("[|() => { foreach (var x in new[] { 1 }) return GetAsync(); return GetAsync(); }|]")]
-    [Arguments("[|(ref int i) => GetAsync()|]")]
-    [Arguments("(System.Func<Task<Result>>)([|() => GetAsync()|])")]
-    [Arguments("[|async (Microsoft.AspNetCore.Http.HttpContext c) => c.Response.HasStarted ? Result.Success() : await GetAsync()|]")]
+    [Arguments("() [|=>|] { lock (new object()) { return GetAsync(); } }")]
+    [Arguments("() [|=>|] { foreach (var x in new[] { 1 }) return GetAsync(); return GetAsync(); }")]
+    [Arguments("(ref int i) [|=>|] GetAsync()")]
+    [Arguments("(System.Func<Task<Result>>)(() [|=>|] GetAsync())")]
+    [Arguments("async (Microsoft.AspNetCore.Http.HttpContext c) [|=>|] c.Response.HasStarted ? Result.Success() : await GetAsync()")]
     public async Task Task_Result_Fix_Not_Offered(string lambda) =>
         await Assert.That(await OfferedKeysAsync(Handler(Usings, lambda))).IsEmpty();
 
@@ -557,7 +557,8 @@ public class MinimalApiResultMappingTests
 
         Diagnostic diagnostic = Diagnostic.Create(
             MinimalApiResultMappingAnalyzer.Rule,
-            Location.Create(tree, lambda.Span)
+            lambda.ArrowToken.GetLocation(),
+            additionalLocations: [lambda.GetLocation()]
         );
 
         CodeAction? action = null;
@@ -571,5 +572,26 @@ public class MinimalApiResultMappingTests
         await new MinimalApiResultMappingCodeFixProvider().RegisterCodeFixesAsync(context);
 
         return (document, action);
+    }
+
+    [Test]
+    public async Task Multiline_Lambda_Diagnostic_Marks_Only_The_Arrow()
+    {
+        await AnalyzerVerifier<MinimalApiResultMappingAnalyzer>.VerifyAnalyzerAsync(
+            Handler(
+                Usings,
+                """
+                (bool flag) [|=>|]
+                {
+                    if (flag)
+                    {
+                        return Result.Success();
+                    }
+
+                    return Result.Success();
+                }
+                """
+            )
+        );
     }
 }

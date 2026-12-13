@@ -6,6 +6,8 @@
 
 A `ReleaseConnection(null)` (or `ReleaseConnection(default)`/`ReleaseConnection(default(...))`) call on `RepositoryBase`. Releasing null is a no-op that usually means the acquired connection variable was lost or never assigned.
 
+The warning marks only the `null`/`default` argument.
+
 ## ❌ Bad
 
 ```csharp

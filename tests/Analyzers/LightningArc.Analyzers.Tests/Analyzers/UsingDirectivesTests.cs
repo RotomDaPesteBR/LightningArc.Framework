@@ -13,7 +13,7 @@ public class UsingDirectivesTests
     private const string Added = "using LightningArc.Results.AspNetCore;";
 
     // Everything is fully qualified, so the file needs no `using` of its own.
-    private const string Unfixed = "[|() => LightningArc.Results.Result.Success()|]";
+    private const string Unfixed = "() [|=>|] LightningArc.Results.Result.Success()";
     private const string Fixed = "() => LightningArc.Results.Result.Success().ToEndpointResult()";
 
     private static string Program(string top, string lambda) =>

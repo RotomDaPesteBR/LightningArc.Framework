@@ -6,6 +6,8 @@
 
 A Minimal API `MapGet`/`MapPost`/`MapPut`/`MapDelete`/`MapPatch`/`MapMethods` handler returning `Result`/`Result<T>`, directly or through `Task`/`ValueTask`, without calling `.ToEndpointResult()`. Handlers can be lambdas (expression or block bodied) or method groups (`app.MapGet("/users", GetUsers)`). Without it the `Result` is default-JSON-serialized instead of being mapped to the correct HTTP status code.
 
+For a lambda, the warning marks only its `=>`; for a method group, the argument.
+
 ## ❌ Bad
 
 ```csharp

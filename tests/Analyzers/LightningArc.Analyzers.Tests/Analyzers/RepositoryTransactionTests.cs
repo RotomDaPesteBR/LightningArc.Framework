@@ -28,7 +28,7 @@ public class RepositoryTransactionTests
 
                 public async Task DoWork(IDbConnection conn)
                 {
-                    await [|conn.QueryAsync<int>("SELECT 1")|];
+                    await conn.[|QueryAsync<int>|]("SELECT 1");
                 }
             }
             """;
@@ -93,7 +93,7 @@ public class RepositoryTransactionTests
 
                 public async Task DoWork(IDbConnection conn)
                 {
-                    await [|conn.QueryAsync("SELECT 1")|];
+                    await conn.[|QueryAsync|]("SELECT 1");
                 }
             }
             """;
@@ -144,7 +144,7 @@ public class RepositoryTransactionTests
 
                 public async Task DoWork(IDbConnection conn)
                 {
-                    await [|conn.QueryAsync<int>("SELECT 1")|];
+                    await conn.[|QueryAsync<int>|]("SELECT 1");
                 }
             }
             """;
@@ -185,8 +185,8 @@ public class RepositoryTransactionTests
 
                 public async Task DoWork(IDbConnection conn)
                 {
-                    await [|conn.QueryAsync("SELECT 1")|];
-                    await [|conn.QueryAsync("SELECT 2")|];
+                    await conn.[|QueryAsync|]("SELECT 1");
+                    await conn.[|QueryAsync|]("SELECT 2");
                 }
             }
             """;
@@ -244,7 +244,7 @@ public class RepositoryTransactionTests
         >.VerifyCodeFixAsync(
             Repository(
                 TypeMatchedStub,
-                """public async Task DoWork(IDbConnection conn) { await [|conn.QueryAsync("SELECT 1")|]; }"""
+                """public async Task DoWork(IDbConnection conn) { await conn.[|QueryAsync|]("SELECT 1"); }"""
             ),
             Repository(
                 TypeMatchedStub,
@@ -273,7 +273,7 @@ public class RepositoryTransactionTests
         await AnalyzerVerifier<RepositoryTransactionAnalyzer>.VerifyAnalyzerAsync(
             Repository(
                 TypeMatchedStub,
-                """public async Task DoWork(IDbConnection conn) { await [|conn.QueryAsync("SELECT 1", timeout: 5)|]; }"""
+                """public async Task DoWork(IDbConnection conn) { await conn.[|QueryAsync|]("SELECT 1", timeout: 5); }"""
             )
         );
     }
@@ -282,22 +282,22 @@ public class RepositoryTransactionTests
     // The parameter type does not accept a DbTransaction.
     [Arguments(
         "public static Task QueryAsync(this IDbConnection c, string sql, string? transaction = null)",
-        """public async Task DoWork(IDbConnection conn) { await [|conn.QueryAsync("SELECT 1")|]; }"""
+        """public async Task DoWork(IDbConnection conn) { await conn.[|QueryAsync|]("SELECT 1"); }"""
     )]
     // Instance property is unreachable from a static method.
     [Arguments(
         TypeMatchedStub,
-        """public static async Task DoWork(IDbConnection conn) { await [|conn.QueryAsync("SELECT 1")|]; }"""
+        """public static async Task DoWork(IDbConnection conn) { await conn.[|QueryAsync|]("SELECT 1"); }"""
     )]
     // A local shadows the inherited property.
     [Arguments(
         TypeMatchedStub,
-        """public async Task DoWork(IDbConnection conn) { DbTransaction? Transaction = null; await [|conn.QueryAsync("SELECT 1")|]; _ = Transaction; }"""
+        """public async Task DoWork(IDbConnection conn) { DbTransaction? Transaction = null; await conn.[|QueryAsync|]("SELECT 1"); _ = Transaction; }"""
     )]
     // Adding the argument would bind a different overload.
     [Arguments(
         "public static Task QueryAsync(this IDbConnection c, string sql, IDbTransaction? tx = null) => Task.CompletedTask; public static Task QueryAsync(this IDbConnection c, string sql, DbTransaction? tx)",
-        """public async Task DoWork(IDbConnection conn) { await [|conn.QueryAsync("SELECT 1")|]; }"""
+        """public async Task DoWork(IDbConnection conn) { await conn.[|QueryAsync|]("SELECT 1"); }"""
     )]
     public async Task Unsafe_Fix_Should_Not_Be_Offered(string stubMethod, string members)
     {
@@ -310,8 +310,8 @@ public class RepositoryTransactionTests
     }
 
     [Test]
-    [Arguments("var conn = other?.GetConnection(); await [|conn!.QueryAsync(\"SELECT 1\")|];")]
-    [Arguments("await [|(other?.GetConnection() ?? own).QueryAsync(\"SELECT 1\")|];")]
+    [Arguments("var conn = other?.GetConnection(); await conn!.[|QueryAsync|](\"SELECT 1\");")]
+    [Arguments("await (other?.GetConnection() ?? own).[|QueryAsync|](\"SELECT 1\");")]
     public async Task Call_On_A_Null_Conditional_Factory_Connection_Should_Not_Offer_A_Fix(
         string body
     )
@@ -338,7 +338,7 @@ public class RepositoryTransactionTests
         >(
             Repository(
                 TypeMatchedStub,
-                """public async Task DoWork(LightningArc.Data.ADO.Factories.IConnectionFactory other) { var conn = GetConnection(other); await [|conn.QueryAsync("SELECT 1")|]; }"""
+                """public async Task DoWork(LightningArc.Data.ADO.Factories.IConnectionFactory other) { var conn = GetConnection(other); await conn.[|QueryAsync|]("SELECT 1"); }"""
             )
         );
 
@@ -358,16 +358,16 @@ public class RepositoryTransactionTests
         string source = Repository(
             TypeMatchedStub,
             """
-            public async Task First(IDbConnection conn) { await [|conn.QueryAsync([|conn.QueryAsync("SELECT 1")|].ToString()!)|]; }
+            public async Task First(IDbConnection conn) { await conn.[|QueryAsync|](conn.[|QueryAsync|]("SELECT 1").ToString()!); }
 
-                public async Task Second(IDbConnection conn) { await [|conn.QueryAsync("SELECT 2")|]; }
+                public async Task Second(IDbConnection conn) { await conn.[|QueryAsync|]("SELECT 2"); }
             }
 
             public class Other : RepositoryBase
             {
                 public Other(DbConnection conn, DbTransaction trans) : base(conn, trans) {}
 
-                public async Task Third(IDbConnection conn) { await [|conn.QueryAsync("SELECT 3")|]; }
+                public async Task Third(IDbConnection conn) { await conn.[|QueryAsync|]("SELECT 3"); }
             """
         );
 
@@ -380,5 +380,30 @@ public class RepositoryTransactionTests
 
         await Assert.That(CodeFixProbe.ChangedMethods(source, fixedCode)).IsEqualTo(changed);
         await Assert.That(fixedCode.Split("tx: Transaction").Length - 1).IsEqualTo(arguments);
+    }
+
+    [Test]
+    public async Task Multiline_Call_Diagnostic_Marks_Only_The_Method_Name()
+    {
+        const string code = $$""""
+            {{Usings}}
+
+            public class MyRepository : RepositoryBase
+            {
+                public MyRepository(DbConnection conn, DbTransaction trans) : base(conn, trans) {}
+
+                public async Task DoWork(IDbConnection conn)
+                {
+                    await conn.[|QueryAsync|](
+                        """
+                        SELECT Id
+                        FROM Users
+                        """
+                    );
+                }
+            }
+            """";
+
+        await AnalyzerVerifier<RepositoryTransactionAnalyzer>.VerifyAnalyzerAsync(code);
     }
 }

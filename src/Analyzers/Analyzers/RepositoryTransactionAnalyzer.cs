@@ -95,8 +95,21 @@ public class RepositoryTransactionAnalyzer : DiagnosticAnalyzer
         // 4. Is the transaction argument provided?
         if (!DatabaseOperationRecognizer.IsTransactionArgumentProvided(invocation, methodSymbol))
         {
+            // Only the method name is marked; the code fix finds the call in the additional
+            // location.
+            ExpressionSyntax name = invocation.Expression switch
+            {
+                MemberAccessExpressionSyntax access => access.Name,
+                MemberBindingExpressionSyntax binding => binding.Name,
+                ExpressionSyntax expression => expression,
+            };
             context.ReportDiagnostic(
-                Diagnostic.Create(Rule, invocation.GetLocation(), methodSymbol.Name)
+                Diagnostic.Create(
+                    Rule,
+                    name.GetLocation(),
+                    additionalLocations: [invocation.GetLocation()],
+                    methodSymbol.Name
+                )
             );
         }
     }

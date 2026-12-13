@@ -38,7 +38,11 @@ public class RepositoryTransactionCodeFixProvider : CodeFixProvider
             return;
         }
 
-        InvocationExpressionSyntax? invocation = FindInvocation(root, context.Diagnostics[0]);
+        InvocationExpressionSyntax? invocation =
+            FixerSyntax.FindAdditionalNode<InvocationExpressionSyntax>(
+                root,
+                context.Diagnostics[0]
+            );
         if (invocation == null)
         {
             return;
@@ -62,22 +66,6 @@ public class RepositoryTransactionCodeFixProvider : CodeFixProvider
         );
     }
 
-    private static InvocationExpressionSyntax? FindInvocation(
-        SyntaxNode root,
-        Diagnostic diagnostic
-    )
-    {
-        // Diagnostic location is the whole invocation's span here, same as LARC040 — FindNode
-        // resolves directly to the InvocationExpressionSyntax.
-        SyntaxNode node = root.FindNode(
-            diagnostic.Location.SourceSpan,
-            getInnermostNodeForTie: true
-        );
-
-        return node as InvocationExpressionSyntax
-            ?? node.AncestorsAndSelf().OfType<InvocationExpressionSyntax>().FirstOrDefault();
-    }
-
     private static async Task<Document?> FixDocumentAsync(
         FixAllContext context,
         Document document,
@@ -93,7 +81,9 @@ public class RepositoryTransactionCodeFixProvider : CodeFixProvider
         }
 
         IEnumerable<InvocationExpressionSyntax> invocations = diagnostics
-            .Select(diagnostic => FindInvocation(root, diagnostic))
+            .Select(diagnostic =>
+                FixerSyntax.FindAdditionalNode<InvocationExpressionSyntax>(root, diagnostic)
+            )
             .OfType<InvocationExpressionSyntax>()
             .Distinct();
 

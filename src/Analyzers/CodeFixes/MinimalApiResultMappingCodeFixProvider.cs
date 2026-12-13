@@ -9,7 +9,6 @@ using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Formatting;
-using Microsoft.CodeAnalysis.Text;
 using static Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
 
 namespace LightningArc.Analyzers.CodeFixes;
@@ -49,18 +48,12 @@ public class MinimalApiResultMappingCodeFixProvider : CodeFixProvider
             return;
         }
 
-        // Diagnostic location is the whole lambda's span.
-        TextSpan diagnosticSpan = context.Diagnostics[0].Location.SourceSpan;
-        SyntaxNode? node = root.FindNode(diagnosticSpan, getInnermostNodeForTie: true);
-
-        // A method-group diagnostic may sit inside an unrelated lambda, so the span must match.
-        LambdaExpressionSyntax? lambda = node
-            ?.DescendantNodesAndSelf()
-            .OfType<LambdaExpressionSyntax>()
-            .FirstOrDefault(l => l.Span == diagnosticSpan)
-            ?? node?.AncestorsAndSelf()
-                .OfType<LambdaExpressionSyntax>()
-                .FirstOrDefault(l => l.Span == diagnosticSpan);
+        // Only lambda diagnostics carry the lambda as an additional location; a method group,
+        // even one inside an unrelated lambda, has none.
+        LambdaExpressionSyntax? lambda = FixerSyntax.FindAdditionalNode<LambdaExpressionSyntax>(
+            root,
+            context.Diagnostics[0]
+        );
 
         SemanticModel? model = await context
             .Document.GetSemanticModelAsync(context.CancellationToken)

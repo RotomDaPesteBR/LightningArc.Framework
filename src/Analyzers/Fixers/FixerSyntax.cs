@@ -31,6 +31,27 @@ internal static class FixerSyntax
             );
 
     /// <summary>
+    /// Finds the node of type <typeparamref name="TNode"/> spanning the first additional
+    /// location of <paramref name="diagnostic"/>, where analyzers that mark only part of a node
+    /// put the whole of it. Returns null when the diagnostic has no such node.
+    /// </summary>
+    public static TNode? FindAdditionalNode<TNode>(SyntaxNode root, Diagnostic diagnostic)
+        where TNode : SyntaxNode
+    {
+        if (diagnostic.AdditionalLocations.Count == 0)
+        {
+            return null;
+        }
+
+        TextSpan span = diagnostic.AdditionalLocations[0].SourceSpan;
+
+        return root.FindNode(span, getInnermostNodeForTie: true)
+            .AncestorsAndSelf()
+            .OfType<TNode>()
+            .FirstOrDefault(node => node.Span == span);
+    }
+
+    /// <summary>
     /// Replaces with <paramref name="name"/> the reads in <paramref name="statement"/> of the
     /// same member on the same receiver symbol as <paramref name="access"/>. Reads inside
     /// lambdas, local functions, queries and <c>nameof</c> are left alone.

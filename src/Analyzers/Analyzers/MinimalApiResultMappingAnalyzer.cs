@@ -134,7 +134,14 @@ public class MinimalApiResultMappingAnalyzer : DiagnosticAnalyzer
         // Check syntax for .ToEndpointResult() call as a final guard
         if (isResultReturn && !lambda.ToString().Contains(".ToEndpointResult("))
         {
-            context.ReportDiagnostic(Diagnostic.Create(Rule, lambda.GetLocation()));
+            // Only the arrow is marked; the code fix finds the lambda in the additional location.
+            context.ReportDiagnostic(
+                Diagnostic.Create(
+                    Rule,
+                    lambda.ArrowToken.GetLocation(),
+                    additionalLocations: [lambda.GetLocation()]
+                )
+            );
         }
     }
 

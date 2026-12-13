@@ -9,7 +9,6 @@ using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Formatting;
-using Microsoft.CodeAnalysis.Text;
 using static Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
 
 namespace LightningArc.Analyzers.CodeFixes;
@@ -47,14 +46,11 @@ public class ReleaseConnectionNullArgumentCodeFixProvider : CodeFixProvider
             return;
         }
 
-        // Diagnostic location is the whole invocation's span, so FindNode
-        // resolves directly to the InvocationExpressionSyntax.
-        TextSpan diagnosticSpan = context.Diagnostics[0].Location.SourceSpan;
-        SyntaxNode? node = root.FindNode(diagnosticSpan, getInnermostNodeForTie: true);
-
         InvocationExpressionSyntax? invocation =
-            node as InvocationExpressionSyntax
-            ?? node?.AncestorsAndSelf().OfType<InvocationExpressionSyntax>().FirstOrDefault();
+            FixerSyntax.FindAdditionalNode<InvocationExpressionSyntax>(
+                root,
+                context.Diagnostics[0]
+            );
 
         if (invocation?.ArgumentList.Arguments.Count != 1)
         {
