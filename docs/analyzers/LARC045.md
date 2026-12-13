@@ -1,6 +1,6 @@
 # LARC045 — Repository never uses Transaction
 
-**Severity:** Info  **Domain:** Data  **Code fix:** No
+**Severity:** Info  **Domain:** Data  **Code fix:** Yes: passes `Transaction` to every database call of the class
 
 ## What it detects
 
@@ -32,7 +32,15 @@ public class OrderRepository : RepositoryBase
 
 ## Code fix
 
-None is offered: the fix is a design decision (thread `transaction: Transaction` through every database-operation call, the same fix [LARC041](LARC041.md) offers per call), not a single safe edit.
+**Pass Transaction to every database call** appends `Transaction`, under the real name of the target's transaction parameter, to each database-operation call of the flagged class that does not pass one. All calls change in one step, and Fix All covers every flagged class.
+
+A call is left unchanged when:
+
+- it already passes a transaction, even `null`;
+- the called method has no transaction parameter;
+- the change would not compile or would change meaning, under the same checks as the [LARC041](LARC041.md) fix (incompatible parameter type, `static` context, a member or local hiding `Transaction`, or a different overload being bound).
+
+The fix is not offered when no call is left to change.
 
 ## Suppression
 
@@ -48,6 +56,8 @@ dotnet_diagnostic.LARC045.severity = none
 ```
 
 ## Scope & limitations
+
+The code fix does not track which connection a call uses. A call on a connection other than the one that owns `Transaction` (for example from `GetConnection(customFactory)`) fails at runtime in unit-of-work mode once it receives the transaction, so review those calls after applying the fix. Calls left unchanged by the fix stay outside the unit of work, and the rule no longer reports them once another call references `Transaction`.
 
 Only non-abstract classes deriving from `RepositoryBase` are examined; abstract classes and classes with no database-operation calls are skipped. A single `Transaction` reference anywhere in the type satisfies the rule — this is a presence check only, the same dual self-managed/unit-of-work model as [LARC041](LARC041.md). The reference must resolve to `RepositoryBase.Transaction` itself: a `new`-shadowed `Transaction` member declared on the repository does not satisfy the rule, so such a repository still (correctly) reports — the shadow hides the unit-of-work transaction. For why `ReleaseConnection` (not `using`) is the one correct disposal path in both modes, see [LARC044](LARC044.md).
 

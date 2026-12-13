@@ -56,7 +56,7 @@ Details: [LARC044](LARC044.md)
 
 ## LARC045
 
-**Repository never uses `Transaction`** — Info — Code fix: no
+**Repository never uses `Transaction`** — Info — Code fix: yes
 
 A non-abstract `RepositoryBase`-derived class that makes at least one database-operation call but never references the `Transaction` member anywhere in the type. Such a repository cannot participate in unit-of-work mode. The per-call version of this check is LARC041.
 

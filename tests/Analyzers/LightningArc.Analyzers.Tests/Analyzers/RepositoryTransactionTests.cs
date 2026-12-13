@@ -59,7 +59,7 @@ public class RepositoryTransactionTests
     // fix tests declare a minimal local stand-in for the Dapper call shape: a
     // method named QueryAsync with a "transaction" parameter. The analyzer keys
     // off the method name + transaction parameter, not the Dapper type.
-    private const string FixUsings = """
+    internal const string FixUsings = """
         #nullable enable
         using System.Collections.Generic;
         using System.Data;
@@ -68,7 +68,7 @@ public class RepositoryTransactionTests
         using LightningArc.Data.ADO.Repositories;
         """;
 
-    private const string Stub = """
+    internal const string Stub = """
         public static class DbStubs
         {
             public static Task<IEnumerable<int>> QueryAsync(this IDbConnection connection, string sql, IDbTransaction? transaction = null)
