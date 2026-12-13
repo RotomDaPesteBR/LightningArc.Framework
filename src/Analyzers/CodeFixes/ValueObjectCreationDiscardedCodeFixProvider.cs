@@ -37,7 +37,11 @@ public class ValueObjectCreationDiscardedCodeFixProvider : CodeFixProvider
             .Document.GetSyntaxRootAsync(context.CancellationToken)
             .ConfigureAwait(false);
 
-        if (root == null)
+        SemanticModel? model = await context
+            .Document.GetSemanticModelAsync(context.CancellationToken)
+            .ConfigureAwait(false);
+
+        if (root == null || model == null)
         {
             return;
         }
@@ -50,7 +54,7 @@ public class ValueObjectCreationDiscardedCodeFixProvider : CodeFixProvider
             .OfType<ExpressionStatementSyntax>()
             .FirstOrDefault();
 
-        if (statement == null)
+        if (statement == null || !DiscardExpressionFixer.CanDiscard(statement, model))
         {
             return;
         }

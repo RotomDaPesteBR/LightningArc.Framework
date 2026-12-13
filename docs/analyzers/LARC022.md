@@ -32,6 +32,8 @@ _ = Email.Create("not-an-email"); // no warning
 
 Inserts an explicit discard: `Email.Create("a@b.c");` becomes `_ = Email.Create("a@b.c");`.
 
+Not offered when a symbol named `_` is in scope (for example a lambda parameter `_`), because `_ = ...` would assign to it.
+
 ## Suppression
 
 ```csharp

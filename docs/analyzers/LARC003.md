@@ -64,11 +64,15 @@ Only fires on invocation and `await` expression statements whose type resolves t
 
 **Propagate failure** is not offered when:
 
-- the enclosing method, local function or lambda cannot `return result.Error;` (it must return `Result`, `Result<T>` or `Error`, or be `async` returning `Task`/`ValueTask` of one of those, with no `yield` and no `ref` return);
+- the enclosing method, local function or lambda cannot `return result.Error;` (it must return `Result`, `Result<T>` or `Error`, or be `async` returning `Task`/`ValueTask` of one of those, with no `yield` and no `ref` return; `Result<Error>` does not qualify, because an `Error` converts to it both as the value and as the failure);
 - the statement is not directly inside a block (for example `if (x) Save();`, a `switch` section or a top-level statement);
 - the statement is inside a `finally` block;
 - an `out` parameter is not yet assigned at that point;
 - the discarded value is a nullable `Result?`, which the guard would dereference.
+
+Inside a `catch` block, **Propagate failure** returns before any later `throw;`: when the discarded call fails, the caught exception is not rethrown.
+
+**Discard the return value** is not offered when a symbol named `_` is in scope (for example a lambda parameter `_`), because `_ = ...` would assign to it.
 
 ## Related
 

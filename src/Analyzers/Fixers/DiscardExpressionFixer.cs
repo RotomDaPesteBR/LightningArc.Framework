@@ -19,6 +19,13 @@ internal static class DiscardExpressionFixer
 {
     public const string Title = "Discard the return value with '_'";
 
+    /// <summary>
+    /// Determines whether <c>_</c> is a discard at <paramref name="statement"/>. When a symbol
+    /// named <c>_</c> is in scope, such as a lambda parameter, <c>_ = X()</c> assigns to it.
+    /// </summary>
+    public static bool CanDiscard(ExpressionStatementSyntax statement, SemanticModel model) =>
+        model.LookupSymbols(statement.SpanStart, name: "_").IsEmpty;
+
     public static async Task<Document> ApplyAsync(
         Document document,
         ExpressionStatementSyntax statement,

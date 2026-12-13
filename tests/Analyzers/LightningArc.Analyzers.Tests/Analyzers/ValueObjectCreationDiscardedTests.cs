@@ -97,4 +97,28 @@ public class ValueObjectCreationDiscardedTests
             ValueObjectCreationDiscardedCodeFixProvider
         >.VerifyCodeFixAsync(code, fixedCode);
     }
+
+    [Test]
+    public async Task Discard_Not_Offered_When_Underscore_Is_A_Symbol()
+    {
+        IReadOnlyList<string> keys = await CodeFixProbe.GetOfferedKeysAsync<
+            ValueObjectCreationDiscardedAnalyzer,
+            ValueObjectCreationDiscardedCodeFixProvider
+        >(
+            $$"""
+            using System;
+            {{Usings}}
+
+            class Program
+            {
+                void Main()
+                {
+                    Action<int> a = _ => { Email.Create("test@example.com"); };
+                }
+            }
+            """
+        );
+
+        await Assert.That(string.Join(",", keys)).IsEqualTo(string.Empty);
+    }
 }

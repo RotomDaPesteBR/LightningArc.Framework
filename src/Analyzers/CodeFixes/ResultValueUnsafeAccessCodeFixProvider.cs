@@ -153,11 +153,6 @@ public class ResultValueUnsafeAccessCodeFixProvider : CodeFixProvider
             || !IsUnguardedValueAccess(memberAccess, symbol, model, cancellationToken)
             // A guard must not return on paths that never read the access.
             || !WrapSafety.IsDirectlyEvaluated(memberAccess, statement)
-            || !ResultReturnContext.CanReturnError(
-                memberAccess,
-                model,
-                ResultTypeRecognizer.Resolve(model.Compilation)
-            )
         )
         {
             return null;
@@ -179,6 +174,12 @@ public class ResultValueUnsafeAccessCodeFixProvider : CodeFixProvider
         return
             flow is { Succeeded: true }
             && !flow.WrittenInside.Contains(symbol, SymbolEqualityComparer.Default)
+            && ResultReturnContext.CanInsertReturn(
+                anchor,
+                afterStatement: false,
+                model,
+                ResultTypeRecognizer.Resolve(model.Compilation)
+            )
             ? anchor
             : null;
     }

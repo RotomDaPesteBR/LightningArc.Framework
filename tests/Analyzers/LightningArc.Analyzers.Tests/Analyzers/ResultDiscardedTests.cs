@@ -529,4 +529,22 @@ public class ResultDiscardedTests
             Fixture(SyncFixed)
         );
     }
+
+    [Test]
+    [Arguments("Result<Error> M() { Do(); throw null!; }")]
+    [Arguments("async Task<Result<Error>> M() { await DoAsync(); throw null!; }")]
+    [Arguments("void M() { Func<Result<Error>> f = () => { Do(); throw null!; }; }")]
+    public async Task Propagate_Not_Offered_For_Result_Of_Error(string member) =>
+        await AssertOnlyDiscardOfferedAsync(Fixture("    " + member));
+
+    [Test]
+    public async Task Discard_Not_Offered_When_Underscore_Is_A_Symbol()
+    {
+        IReadOnlyList<string> keys = await CodeFixProbe.GetOfferedKeysAsync<
+            ResultDiscardedAnalyzer,
+            ResultDiscardedCodeFixProvider
+        >(Fixture("    void M() { Func<int, Task> f = async _ => { await DoAsync(); }; }"));
+
+        await Assert.That(string.Join(",", keys)).IsEqualTo(string.Empty);
+    }
 }

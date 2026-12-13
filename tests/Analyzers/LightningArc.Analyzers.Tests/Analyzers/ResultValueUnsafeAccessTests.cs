@@ -1071,4 +1071,35 @@ public class ResultValueUnsafeAccessTests
             CompilerDiagnostics = CompilerDiagnostics.None;
         }
     }
+
+    [Test]
+    [Arguments("Result<Error> M(Result<int> r) { var x = r.Value; throw null!; }")]
+    [Arguments("async Task<Result<Error>> M(Result<int> r) { await Task.Yield(); var x = r.Value; throw null!; }")]
+    [Arguments("void M() { Func<Result<int>, Result<Error>> f = r => { var x = r.Value; throw null!; }; }")]
+    [Arguments("Result M(Result<int> r) { try { } finally { var x = r.Value; } return Result.Success(); }")]
+    [Arguments("Result M(Result<int> r, out int o) { var x = r.Value; o = 1; return Result.Success(); }")]
+    [Arguments("Result M(Result<int> r, out int o) { o = r.Value; return Result.Success(); }")]
+    [Arguments("int _f; ref Result M(Result<int> r) { var x = r.Value; throw null!; }")]
+    public async Task EarlyReturn_Not_Offered_When_Return_Would_Not_Compile(string member)
+    {
+        IReadOnlyList<string> keys = await CodeFixProbe.GetOfferedKeysAsync<
+            ResultValueUnsafeAccessAnalyzer,
+            ResultValueUnsafeAccessCodeFixProvider
+        >(
+            $$"""
+            using System;
+            using System.Threading.Tasks;
+            using LightningArc.Results;
+
+            class Program
+            {
+                {{member}}
+            }
+            """
+        );
+
+        await Assert
+            .That(keys.Contains(ResultValueUnsafeAccessCodeFixProvider.EarlyReturnKey))
+            .IsFalse();
+    }
 }

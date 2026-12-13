@@ -35,7 +35,8 @@ Two actions, offered only when the result compiles. Neither is offered for expre
 **Return the error early** (listed first) inserts `if (result.IsFailure) return result.Error;` before the first statement of the block that itself always reads `.Value` unguarded on that receiver, so declarations keep their scope and Fix All adds a single guard. Reads in nested blocks, lambdas, queries or conditional branches never decide where the guard goes. Offered when:
 
 - the receiver is a local or parameter (not a call, property or field);
-- the enclosing method, local function or lambda returns exactly `Result`, `Result<T>` or `Error` (or is `async` and returns `Task<T>`/`ValueTask<T>` of one of those; types derived from them, such as `AggregateError`, do not qualify) and is not an iterator;
+- the enclosing method, local function or lambda returns exactly `Result`, `Result<T>` or `Error` (or is `async` and returns `Task<T>`/`ValueTask<T>` of one of those; types derived from them, such as `AggregateError`, do not qualify) and is not an iterator; `Result<Error>` and `ref` returns do not qualify;
+- the insertion point is not inside a `finally` block, and every `out` parameter is already assigned there;
 - the statement reading `.Value` sits directly in a `{ }` block and always evaluates it (not in a lambda, query or conditionally evaluated expression);
 - the receiver is neither declared nor written between the insertion point and that statement.
 

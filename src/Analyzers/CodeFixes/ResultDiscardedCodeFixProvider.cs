@@ -35,10 +35,13 @@ public class ResultDiscardedCodeFixProvider : CodeFixProvider
         SequentialFixAll.Create<ExpressionStatementSyntax>(
             (root, diagnostic) => FindStatement(root, diagnostic.Location.SourceSpan),
             (document, root, model, statement, key, cancellationToken) =>
-                key != PropagateKey ? Discard(document, root, statement)
-                : CanPropagate(statement, model)
-                    ? Propagate(document, root, model, statement, cancellationToken)
-                : null
+                key == PropagateKey
+                    ? CanPropagate(statement, model)
+                        ? Propagate(document, root, model, statement, cancellationToken)
+                        : null
+                    : DiscardExpressionFixer.CanDiscard(statement, model)
+                        ? Discard(document, root, statement)
+                        : null
         );
 
     public sealed override async Task RegisterCodeFixesAsync(CodeFixContext context)
@@ -80,15 +83,18 @@ public class ResultDiscardedCodeFixProvider : CodeFixProvider
             );
         }
 
-        context.RegisterCodeFix(
-            CodeAction.Create(
-                title: DiscardExpressionFixer.Title,
-                createChangedDocument: c =>
-                    DiscardExpressionFixer.ApplyAsync(context.Document, statement, c),
-                equivalenceKey: nameof(ResultDiscardedCodeFixProvider)
-            ),
-            context.Diagnostics[0]
-        );
+        if (DiscardExpressionFixer.CanDiscard(statement, model))
+        {
+            context.RegisterCodeFix(
+                CodeAction.Create(
+                    title: DiscardExpressionFixer.Title,
+                    createChangedDocument: c =>
+                        DiscardExpressionFixer.ApplyAsync(context.Document, statement, c),
+                    equivalenceKey: nameof(ResultDiscardedCodeFixProvider)
+                ),
+                context.Diagnostics[0]
+            );
+        }
     }
 
     private static ExpressionStatementSyntax? FindStatement(SyntaxNode root, TextSpan span) =>
@@ -109,52 +115,17 @@ public class ResultDiscardedCodeFixProvider : CodeFixProvider
     /// <summary>
     /// Determines whether an early return can follow <paramref name="statement"/>.
     /// </summary>
-    private static bool CanPropagate(ExpressionStatementSyntax statement, SemanticModel model)
-    {
-        if (
-            statement.Parent is not BlockSyntax
-            // A null Result was ignored by the original code; the guard would dereference it.
-            || model.GetTypeInfo(statement.Expression).Type?.NullableAnnotation
-                == NullableAnnotation.Annotated
-            || !ResultReturnContext.CanReturnError(
-                statement,
-                model,
-                ResultTypeRecognizer.Resolve(model.Compilation)
-            )
-        )
-        {
-            return false;
-        }
-
-        SyntaxNode function = statement.Ancestors().First(ResultReturnContext.IsFunctionBoundary);
-
-        // 'return' cannot leave a 'finally' block.
-        if (statement.Ancestors().TakeWhile(n => n != function).Any(n => n is FinallyClauseSyntax))
-        {
-            return false;
-        }
-
-        IMethodSymbol? method = (
-            function is AnonymousFunctionExpressionSyntax
-                ? model.GetSymbolInfo(function).Symbol
-                : model.GetDeclaredSymbol(function)
-        ) as IMethodSymbol;
-
-        if (method == null || method.ReturnsByRef || method.ReturnsByRefReadonly)
-        {
-            return false;
-        }
-
-        // Every 'out' parameter must already be assigned where the new 'return' goes.
-        DataFlowAnalysis? flow = model.AnalyzeDataFlow(statement);
-        return flow is { Succeeded: true }
-            && method
-                .Parameters.Where(p => p.RefKind == RefKind.Out)
-                .All(p =>
-                    flow.DefinitelyAssignedOnEntry.Contains(p, SymbolEqualityComparer.Default)
-                    || flow.AlwaysAssigned.Contains(p, SymbolEqualityComparer.Default)
-                );
-    }
+    private static bool CanPropagate(ExpressionStatementSyntax statement, SemanticModel model) =>
+        statement.Parent is BlockSyntax
+        // A null Result was ignored by the original code; the guard would dereference it.
+        && model.GetTypeInfo(statement.Expression).Type?.NullableAnnotation
+            != NullableAnnotation.Annotated
+        && ResultReturnContext.CanInsertReturn(
+            statement,
+            afterStatement: true,
+            model,
+            ResultTypeRecognizer.Resolve(model.Compilation)
+        );
 
     private static Document Propagate(
         Document document,
