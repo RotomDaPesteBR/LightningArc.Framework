@@ -6,6 +6,20 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace LightningArc.Analyzers;
 
 /// <summary>
+/// A value proven to be in a failure state.
+/// </summary>
+/// <param name="symbol">The symbol checked by the guard condition.</param>
+/// <param name="receiver">The expression the guard condition reads it through.</param>
+internal readonly struct FailureGuard(ISymbol symbol, ExpressionSyntax receiver)
+{
+    /// <summary>The symbol checked by the guard condition.</summary>
+    public ISymbol Symbol { get; } = symbol;
+
+    /// <summary>The expression the guard condition reads it through, e.g. <c>other.Last</c>.</summary>
+    public ExpressionSyntax Receiver { get; } = receiver;
+}
+
+/// <summary>
 /// Shared resolution of "failure guard" variables: <c>Result</c>/<c>Error</c>
 /// values proven to be in a failure state by an enclosing
 /// <c>if (x.IsFailure)</c> / <c>if (!x.IsSuccess)</c> check. Used by both the
@@ -15,33 +29,33 @@ namespace LightningArc.Analyzers;
 internal static class FailureGuardResolver
 {
     /// <summary>
-    /// Finds the symbols proven to be in a failure state at the point of
+    /// Finds the values proven to be in a failure state at the point of
     /// <paramref name="expression"/>, by walking outward to the enclosing
-    /// method/lambda/local-function boundary and collecting one symbol per
-    /// enclosing failure-guard <c>if</c>.
+    /// method/lambda/local-function boundary and collecting one guard per
+    /// failure-guard <c>if</c> whose then-branch encloses it. The condition and
+    /// the <c>else</c> branch of such an <c>if</c> prove no failure.
     /// </summary>
-    public static ImmutableArray<ISymbol> FindActiveFailureGuards(
+    public static ImmutableArray<FailureGuard> FindActiveFailureGuards(
         ExpressionSyntax expression,
-        SemanticModel semanticModel,
-        ResultTypeRecognizer recognizer
+        SemanticModel semanticModel
     )
     {
-        var results = ImmutableArray.CreateBuilder<ISymbol>();
+        var results = ImmutableArray.CreateBuilder<FailureGuard>();
+        SyntaxNode child = expression;
         var current = expression.Parent;
 
         while (current != null)
         {
-            if (current is IfStatementSyntax ifStmt)
+            if (current is IfStatementSyntax ifStmt && child == ifStmt.Statement)
             {
                 // We are looking for guards that prove a variable is in a failure state
-                var failureSymbol = GetGuardedFailureSymbol(
-                    ifStmt.Condition,
-                    semanticModel,
-                    recognizer
-                );
-                if (failureSymbol != null)
+                ExpressionSyntax? receiver = GetGuardedReceiver(ifStmt.Condition);
+                if (
+                    receiver != null
+                    && semanticModel.GetSymbolInfo(receiver).Symbol is { } symbol
+                )
                 {
-                    results.Add(failureSymbol);
+                    results.Add(new FailureGuard(symbol, receiver));
                 }
             }
             // Add more guard types if needed (switch, etc.)
@@ -56,17 +70,14 @@ internal static class FailureGuardResolver
                 break;
             }
 
+            child = current;
             current = current.Parent;
         }
 
         return results.ToImmutable();
     }
 
-    private static ISymbol? GetGuardedFailureSymbol(
-        ExpressionSyntax condition,
-        SemanticModel semanticModel,
-        ResultTypeRecognizer recognizer
-    )
+    private static ExpressionSyntax? GetGuardedReceiver(ExpressionSyntax condition)
     {
         // result.IsFailure
         if (
@@ -74,7 +85,7 @@ internal static class FailureGuardResolver
             && memberAccess.Name.Identifier.ValueText == "IsFailure"
         )
         {
-            return semanticModel.GetSymbolInfo(memberAccess.Expression).Symbol;
+            return memberAccess.Expression;
         }
 
         // !result.IsSuccess
@@ -85,7 +96,7 @@ internal static class FailureGuardResolver
             && negated.Name.Identifier.ValueText == "IsSuccess"
         )
         {
-            return semanticModel.GetSymbolInfo(negated.Expression).Symbol;
+            return negated.Expression;
         }
 
         return null;

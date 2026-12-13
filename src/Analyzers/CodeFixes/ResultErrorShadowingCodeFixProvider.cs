@@ -89,13 +89,16 @@ public class ResultErrorShadowingCodeFixProvider : CodeFixProvider
             return;
         }
 
-        ImmutableArray<ISymbol> guards = FailureGuardResolver.FindActiveFailureGuards(
+        ImmutableArray<FailureGuard> guards = FailureGuardResolver.FindActiveFailureGuards(
             returned,
-            semanticModel,
-            recognizer
+            semanticModel
         );
 
-        if (guards.Length == 0)
+        // A receiver such as `Load()` would be evaluated a second time by the fix.
+        if (
+            guards.Length == 0
+            || !guards.All(guard => CanRepeat(guard.Receiver, semanticModel))
+        )
         {
             return;
         }
@@ -158,7 +161,8 @@ public class ResultErrorShadowingCodeFixProvider : CodeFixProvider
 
     /// <summary>
     /// The argument of <paramref name="returned"/> when it is a call to
-    /// <c>Result.Failure(Error)</c> on the non-generic <c>Result</c>; otherwise null.
+    /// <c>Result.Failure(Error)</c> or <c>Result&lt;TValue&gt;.Failure(Error)</c>;
+    /// otherwise null.
     /// </summary>
     private static ExpressionSyntax? GetFailureArgument(
         ExpressionSyntax returned,
@@ -168,10 +172,46 @@ public class ResultErrorShadowingCodeFixProvider : CodeFixProvider
         returned is InvocationExpressionSyntax { ArgumentList.Arguments.Count: 1 } invocation
         && semanticModel.GetSymbolInfo(invocation).Symbol
             is IMethodSymbol { Name: "Failure", IsStatic: true, Parameters.Length: 1 } method
-        && SymbolEqualityComparer.Default.Equals(method.ContainingType, recognizer.ResultType)
+        && IsLibraryResult(method.ContainingType, semanticModel.Compilation, recognizer)
         && recognizer.IsErrorType(method.Parameters[0].Type)
             ? invocation.ArgumentList.Arguments[0].Expression
             : null;
+
+    /// <summary>
+    /// Whether <paramref name="type"/> is <c>Result</c> or <c>Result&lt;TValue&gt;</c>
+    /// itself, not a type derived from them.
+    /// </summary>
+    private static bool IsLibraryResult(
+        INamedTypeSymbol type,
+        Compilation compilation,
+        ResultTypeRecognizer recognizer
+    ) =>
+        SymbolEqualityComparer.Default.Equals(type, recognizer.ResultType)
+        || SymbolEqualityComparer.Default.Equals(
+            type.OriginalDefinition,
+            compilation.GetTypeByMetadataName("LightningArc.Results.Result`1")
+        );
+
+    /// <summary>
+    /// Whether reading <paramref name="receiver"/> again is safe: a chain of locals,
+    /// parameters, fields and properties, with no calls or element accesses.
+    /// </summary>
+    private static bool CanRepeat(ExpressionSyntax receiver, SemanticModel semanticModel) =>
+        receiver switch
+        {
+            ThisExpressionSyntax or BaseExpressionSyntax => true,
+            MemberAccessExpressionSyntax access
+                when access.IsKind(SyntaxKind.SimpleMemberAccessExpression) =>
+                CanRepeat(access.Expression, semanticModel),
+            SimpleNameSyntax => semanticModel.GetSymbolInfo(receiver).Symbol
+                is ILocalSymbol
+                    or IParameterSymbol
+                    or IFieldSymbol
+                    or IPropertySymbol
+                    or INamespaceOrTypeSymbol,
+            AliasQualifiedNameSyntax or PredefinedTypeSyntax => true,
+            _ => false,
+        };
 
     /// <summary>
     /// Builds <c>g1.Error + g2.Error + &lt;newError&gt;</c>, chaining every guard
@@ -179,7 +219,7 @@ public class ResultErrorShadowingCodeFixProvider : CodeFixProvider
     /// </summary>
     private static ExpressionSyntax Combine(
         ExpressionSyntax newError,
-        ImmutableArray<ISymbol> guards,
+        ImmutableArray<FailureGuard> guards,
         ResultTypeRecognizer recognizer
     )
     {
@@ -219,22 +259,25 @@ public class ResultErrorShadowingCodeFixProvider : CodeFixProvider
     }
 
     /// <summary>
-    /// The expression that references a guard's error: <c>guard.Error</c> for
-    /// <c>Result</c>-typed guards, the bare guard for guards that already are
-    /// an <c>Error</c> (where <c>.Error</c> would not compile).
+    /// The expression that references a guard's error: the guard condition's own
+    /// receiver followed by <c>.Error</c>, or the bare receiver for guards that
+    /// already are an <c>Error</c> (where <c>.Error</c> would not compile).
     /// </summary>
-    private static ExpressionSyntax GuardAccess(ISymbol guard, ResultTypeRecognizer recognizer)
+    private static ExpressionSyntax GuardAccess(
+        FailureGuard guard,
+        ResultTypeRecognizer recognizer
+    )
     {
-        IdentifierNameSyntax name = IdentifierName(guard.Name);
+        ExpressionSyntax receiver = guard.Receiver.WithoutTrivia();
 
-        if (recognizer.IsErrorType(guard.GetSymbolType()))
+        if (recognizer.IsErrorType(guard.Symbol.GetSymbolType()))
         {
-            return name;
+            return receiver;
         }
 
         return MemberAccessExpression(
             SyntaxKind.SimpleMemberAccessExpression,
-            name,
+            receiver,
             IdentifierName("Error")
         );
     }

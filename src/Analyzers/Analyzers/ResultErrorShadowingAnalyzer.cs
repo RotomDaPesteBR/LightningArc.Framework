@@ -94,8 +94,7 @@ public class ResultErrorShadowingAnalyzer : DiagnosticAnalyzer
         // 2. Find any Result/Error variables in scope that are in a failure state at this point
         var failureGuards = FailureGuardResolver.FindActiveFailureGuards(
             expression,
-            context.SemanticModel,
-            recognizer
+            context.SemanticModel
         );
         if (failureGuards.Length == 0)
         {
@@ -105,12 +104,12 @@ public class ResultErrorShadowingAnalyzer : DiagnosticAnalyzer
         foreach (var guard in failureGuards)
         {
             // 3. Was the error from this guard consumed?
-            if (!IsErrorConsumed(expression, guard, context.SemanticModel, recognizer))
+            if (!IsErrorConsumed(expression, guard.Symbol, context.SemanticModel, recognizer))
             {
                 Diagnostic diagnostic = Diagnostic.Create(
                     Rule,
                     expression.GetLocation(),
-                    guard.Name
+                    guard.Symbol.Name
                 );
                 context.ReportDiagnostic(diagnostic);
             }

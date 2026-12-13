@@ -489,6 +489,204 @@ public class ResultErrorShadowingTests
         await Assert.That(await GetOfferedKeysAsync(source)).IsEmpty();
     }
 
+    [Test]
+    [Arguments("result.IsFailure")]
+    [Arguments("!result.IsSuccess")]
+    public async Task Else_Branch_Of_Failure_Guard_Should_Not_Report_Diagnostic(string condition)
+    {
+        await VerifyNoDiagnosticAsync(
+            $$"""
+                if ({{condition}})
+                {
+                    return Result.Success();
+                }
+                else
+                {
+                    return Error.Application.Internal();
+                }
+            """
+        );
+    }
+
+    [Test]
+    [Arguments("result.IsSuccess")]
+    [Arguments("!result.IsFailure")]
+    public async Task Then_Branch_Of_Success_Check_Should_Not_Report_Diagnostic(string condition)
+    {
+        await VerifyNoDiagnosticAsync(
+            $$"""
+                if ({{condition}})
+                {
+                    return Error.Application.Internal();
+                }
+                return Result.Success();
+            """
+        );
+    }
+
+    [Test]
+    public async Task Fix_In_Else_Branch_Uses_Only_The_Real_Guard()
+    {
+        const string template = """
+            using LightningArc.Results;
+
+            class Program
+            {
+                Result Main(Result a, Result b)
+                {
+                    if (a.IsFailure)
+                    {
+                        if (b.IsFailure)
+                        {
+                            return b.Error;
+                        }
+                        else
+                        {
+                            return RETURNED;
+                        }
+                    }
+                    return Result.Success();
+                }
+            }
+            """;
+
+        await CodeFixVerifier<
+            ResultErrorShadowingAnalyzer,
+            ResultErrorShadowingCodeFixProvider
+        >.VerifyCodeFixAsync(
+            template.Replace("RETURNED", "[|Error.Application.Internal()|]"),
+            template.Replace("RETURNED", "a.Error + Error.Application.Internal()")
+        );
+    }
+
+    [Test]
+    [Arguments("other.Last")]
+    [Arguments("this.Last")]
+    [Arguments("other.Inner.Last")]
+    public async Task Fix_Reuses_Guard_Receiver_Expression(string receiver)
+    {
+        const string template = """
+            using LightningArc.Results;
+
+            class Holder
+            {
+                public Result Last { get; set; }
+                public Holder Inner { get; set; }
+            }
+
+            class Program
+            {
+                Result Last { get; set; }
+
+                Result Main(Holder other)
+                {
+                    if (RECEIVER.IsFailure)
+                    {
+                        return RETURNED;
+                    }
+                    return Result.Success();
+                }
+            }
+            """;
+        string source = template.Replace("RECEIVER", receiver);
+
+        await CodeFixVerifier<
+            ResultErrorShadowingAnalyzer,
+            ResultErrorShadowingCodeFixProvider
+        >.VerifyCodeFixAsync(
+            source.Replace("RETURNED", "[|Error.Application.Internal()|]"),
+            source.Replace("RETURNED", $"{receiver}.Error + Error.Application.Internal()")
+        );
+    }
+
+    [Test]
+    [Arguments("Load()")]
+    [Arguments("Load().Self")]
+    [Arguments("items[0]")]
+    public async Task Fix_Is_Withheld_When_Guard_Receiver_Cannot_Be_Repeated(string receiver)
+    {
+        string source = $$"""
+            using LightningArc.Results;
+            using System.Collections.Generic;
+
+            class Holder
+            {
+                public Result Self;
+                public bool IsFailure => true;
+                public Error Error => null;
+            }
+
+            class Program
+            {
+                Holder Load() => null;
+
+                Result Main(List<Holder> items)
+                {
+                    if ({{receiver}}.IsFailure)
+                    {
+                        return Error.Application.Internal();
+                    }
+                    return Result.Success();
+                }
+            }
+            """;
+
+        await Assert.That(await GetOfferedKeysAsync(source)).IsEmpty();
+    }
+
+    [Test]
+    public async Task Fix_Rewrites_Generic_Result_Failure_Argument()
+    {
+        const string template = """
+            using LightningArc.Results;
+
+            class Program
+            {
+                Result<int> Main(Result result, bool flag, Error other)
+                {
+                    if (result.IsFailure)
+                    {
+                        return RETURNED;
+                    }
+                    return 1;
+                }
+            }
+            """;
+
+        await CodeFixVerifier<
+            ResultErrorShadowingAnalyzer,
+            ResultErrorShadowingCodeFixProvider
+        >.VerifyCodeFixAsync(
+            template.Replace(
+                "RETURNED",
+                "[|Result<int>.Failure(flag ? Error.Application.Internal() : other)|]"
+            ),
+            template.Replace(
+                "RETURNED",
+                "Result<int>.Failure(result.Error + (flag ? Error.Application.Internal() : other))"
+            )
+        );
+    }
+
+    private static Task VerifyNoDiagnosticAsync(string body)
+    {
+        const string template = """
+            using LightningArc.Results;
+
+            class Program
+            {
+                Result Main(Result result)
+                {
+            BODY
+                }
+            }
+            """;
+
+        return AnalyzerVerifier<ResultErrorShadowingAnalyzer>.VerifyAnalyzerAsync(
+            template.Replace("BODY", body)
+        );
+    }
+
     private static Task<IReadOnlyList<string>> GetOfferedKeysAsync(string source) =>
         CodeFixProbe.GetOfferedKeysAsync<
             ResultErrorShadowingAnalyzer,
