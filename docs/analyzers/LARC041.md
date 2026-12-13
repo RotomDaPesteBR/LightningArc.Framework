@@ -34,9 +34,11 @@ The fix is not offered when the result would not compile or would change meaning
 
 A connection received as a parameter is assumed to be the repository's, as is one returned by any other method. Check where those come from before applying the fix.
 
-**Fix All** works on the containing member, containing type, document, project or solution, with the same conditions.
+**Fix All** works on the containing member, containing type, document, project or solution, with the same conditions: calls that do not meet them are left unchanged, and the others are fixed.
 
 ## Suppression
+
+The warning is on the method name, so in a call split over several lines `#pragma warning disable` must cover the line with that name.
 
 ```csharp
 #pragma warning disable LARC041

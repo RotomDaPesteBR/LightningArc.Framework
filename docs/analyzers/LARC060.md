@@ -50,6 +50,8 @@ The fix is also not offered when `async` would change behavior: a non-async bloc
 
 ## Suppression
 
+The warning is on the lambda's `=>` (or the method group), so in a handler split over several lines `#pragma warning disable` must cover the line with that `=>`.
+
 ```csharp
 #pragma warning disable LARC060
 app.MapGet("/users/{id}", (Guid id) => GetUser(id));

@@ -36,6 +36,8 @@ Withholding conditions (no fix is offered): when zero such locals exist, or when
 
 ## Suppression
 
+The warning is on the `null`/`default` argument, so in a call split over several lines `#pragma warning disable` must cover the line with that argument.
+
 ```csharp
 #pragma warning disable LARC043
 finally { ReleaseConnection(null); }
