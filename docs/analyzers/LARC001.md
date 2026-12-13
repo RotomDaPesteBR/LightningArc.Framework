@@ -56,7 +56,7 @@ Comments and directives above the statement move above the new `if`. Only direct
 
 Limitations: the wrap skips the whole statement on failure, where the original threw.
 
-**Fix All** covers only **Return the error early**. Skipping a statement on failure is a decision to take at each site, so choosing Fix All on **Use TryGetValue instead** changes nothing. Its scopes are the containing member, containing type, document, project and solution.
+**Fix All** is offered only for **Return the error early**. Skipping a statement on failure is a decision to take at each site, so **Use TryGetValue instead** has no Fix All. The scopes are the containing member, containing type, document, project and solution.
 
 ## Suppression
 

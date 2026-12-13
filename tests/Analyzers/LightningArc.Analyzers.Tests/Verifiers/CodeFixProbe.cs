@@ -18,7 +18,8 @@ public static class CodeFixProbe
 {
     /// <summary>
     /// Returns the equivalence keys of the actions offered for the first diagnostic of
-    /// <paramref name="source"/>, in registration order.
+    /// <paramref name="source"/>, in registration order. An action without a key is listed by
+    /// its title.
     /// </summary>
     /// <param name="source">The source, optionally containing test markup.</param>
     /// <param name="excludedReferences">Project assemblies to leave out of the compilation.</param>
@@ -30,6 +31,27 @@ public static class CodeFixProbe
         IEnumerable<Assembly>? excludedReferences = null
     )
         where TAnalyzer : DiagnosticAnalyzer, new()
+        where TCodeFix : CodeFixProvider, new() =>
+        [
+            .. (
+                await GetOfferedActionsAsync<TAnalyzer, TCodeFix>(source, excludedReferences)
+            ).Select(action => action.EquivalenceKey ?? action.Title),
+        ];
+
+    /// <summary>
+    /// Returns the actions offered for the first diagnostic of <paramref name="source"/>, in
+    /// registration order.
+    /// </summary>
+    /// <param name="source">The source, optionally containing test markup.</param>
+    /// <param name="excludedReferences">Project assemblies to leave out of the compilation.</param>
+    /// <exception cref="InvalidOperationException">
+    /// The source does not compile, or the analyzer reported nothing.
+    /// </exception>
+    public static async Task<IReadOnlyList<CodeAction>> GetOfferedActionsAsync<
+        TAnalyzer,
+        TCodeFix
+    >(string source, IEnumerable<Assembly>? excludedReferences = null)
+        where TAnalyzer : DiagnosticAnalyzer, new()
         where TCodeFix : CodeFixProvider, new()
     {
         using AdhocWorkspace workspace = new();
@@ -40,16 +62,16 @@ public static class CodeFixProbe
         );
         Diagnostic diagnostic = diagnostics[0];
 
-        List<string> keys = [];
+        List<CodeAction> actions = [];
         CodeFixContext context = new(
             document,
             diagnostic,
-            (CodeAction action, ImmutableArray<Diagnostic> _) => keys.Add(action.EquivalenceKey!),
+            (CodeAction action, ImmutableArray<Diagnostic> _) => actions.Add(action),
             CancellationToken.None
         );
         await new TCodeFix().RegisterCodeFixesAsync(context);
 
-        return keys;
+        return actions;
     }
 
     /// <summary>
@@ -58,7 +80,7 @@ public static class CodeFixProbe
     /// the <see cref="FixAllContext"/> is built here.
     /// </summary>
     /// <param name="source">The source, optionally containing test markup.</param>
-    /// <param name="equivalenceKey">The equivalence key of the action to apply.</param>
+    /// <param name="equivalenceKey">The equivalence key of the action to apply, if any.</param>
     /// <param name="scope">A scope the provider declares as supported.</param>
     /// <returns>
     /// The fixed source with <c>\n</c> line endings, or <see langword="null"/> when the
@@ -70,7 +92,7 @@ public static class CodeFixProbe
     /// </exception>
     public static async Task<string?> ApplyFixAllAsync<TAnalyzer, TCodeFix>(
         string source,
-        string equivalenceKey,
+        string? equivalenceKey,
         FixAllScope scope
     )
         where TAnalyzer : DiagnosticAnalyzer, new()

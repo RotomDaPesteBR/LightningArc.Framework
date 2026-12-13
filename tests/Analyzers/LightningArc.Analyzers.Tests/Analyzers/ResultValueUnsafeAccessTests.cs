@@ -265,7 +265,7 @@ public class ResultValueUnsafeAccessTests
 
         await Assert
             .That(string.Join(",", keys))
-            .IsEqualTo(ResultValueUnsafeAccessCodeFixProvider.TryGetValueKey);
+            .IsEqualTo(WrapTitle);
     }
 
     [Test]
@@ -587,30 +587,55 @@ public class ResultValueUnsafeAccessTests
     }
 
     [Test]
-    [Arguments(ResultValueUnsafeAccessCodeFixProvider.TryGetValueKey, false)]
-    [Arguments(ResultValueUnsafeAccessCodeFixProvider.EarlyReturnKey, true)]
-    public async Task FixAll_Is_Produced_Only_For_The_Early_Return(string key, bool produced)
+    public async Task Wrap_Action_Has_No_Equivalence_Key()
     {
-        // Mass-applying the wrap would silently skip every statement on failure.
-        string? fixedCode = await CodeFixProbe.ApplyFixAllAsync<
+        // Without a key, no Fix All is offered for the action: skipping a statement on failure
+        // is a decision to take at each site.
+        var actions = await CodeFixProbe.GetOfferedActionsAsync<
             ResultValueUnsafeAccessAnalyzer,
             ResultValueUnsafeAccessCodeFixProvider
         >(
             InClass(
                 """
-                Result<int> M(Result<int> a, Result<int> b)
+                Result<int> M(Result<int> r)
                 {
-                    Use(a.[|Value|]);
-                    Use(b.[|Value|]);
+                    Use(r.[|Value|]);
                     return 0;
                 }
                 """
-            ),
-            key,
-            FixAllScope.Document
+            )
         );
 
-        await Assert.That(fixedCode != null).IsEqualTo(produced);
+        await Assert.That(actions.Count).IsEqualTo(2);
+        await Assert
+            .That(actions[0].EquivalenceKey)
+            .IsEqualTo(ResultValueUnsafeAccessCodeFixProvider.EarlyReturnKey);
+        await Assert.That(actions[1].Title).IsEqualTo(WrapTitle);
+        await Assert.That(actions[1].EquivalenceKey).IsNull();
+    }
+
+    [Test]
+    public async Task FixAll_Without_A_Key_Changes_Nothing()
+    {
+        // A host may still ask for Fix All with no key; it must not wrap.
+        string source = InClass(
+            """
+            void M(Result<int> a, Result<int> b)
+            {
+                Use(a.[|Value|]);
+                Use(b.[|Value|]);
+            }
+            """
+        );
+
+        string? fixedCode = await CodeFixProbe.ApplyFixAllAsync<
+            ResultValueUnsafeAccessAnalyzer,
+            ResultValueUnsafeAccessCodeFixProvider
+        >(source, equivalenceKey: null, FixAllScope.Document);
+
+        await Assert
+            .That(fixedCode)
+            .IsEqualTo(source.Replace("[|", "").Replace("|]", "").ReplaceLineEndings("\n"));
     }
 
     [Test]
@@ -721,7 +746,7 @@ public class ResultValueUnsafeAccessTests
 
         await Assert
             .That(string.Join(",", keys))
-            .IsEqualTo(ResultValueUnsafeAccessCodeFixProvider.TryGetValueKey);
+            .IsEqualTo(WrapTitle);
     }
 
     [Test]
@@ -967,7 +992,7 @@ public class ResultValueUnsafeAccessTests
             """
         );
 
-        await Assert.That(keys).Contains(ResultValueUnsafeAccessCodeFixProvider.TryGetValueKey);
+        await Assert.That(keys).Contains(WrapTitle);
     }
 
     private static Task VerifyWrapOfAsync(string statement, string fixedStatement)
@@ -1037,21 +1062,19 @@ public class ResultValueUnsafeAccessTests
             ResultValueUnsafeAccessCodeFixProvider.EarlyReturnKey
         );
 
-    // Fix All is not available for the wrap, so the harness must see it leave the source alone.
-    private static Task VerifyWrapAsync(string code, string fixedCode)
-    {
-        CodeFixTest test = new()
+    private const string WrapTitle = "Use TryGetValue instead";
+
+    // The wrap has no equivalence key, so it is selected by position: it is the only action,
+    // index 0, unless the early return is offered before it. Hosts offer no Fix All without a
+    // key, so the harness must not check one.
+    private static Task VerifyWrapAsync(string code, string fixedCode, int codeActionIndex = 0) =>
+        new CodeFixTest
         {
             TestCode = code,
             FixedCode = fixedCode,
-            BatchFixedCode = code,
-            CodeActionEquivalenceKey = ResultValueUnsafeAccessCodeFixProvider.TryGetValueKey,
-        };
-        // The unchanged source still has its diagnostics; by default they would not be expected.
-        test.BatchFixedState.MarkupHandling = MarkupMode.Allow;
-
-        return test.RunAsync(CancellationToken.None);
-    }
+            CodeActionIndex = codeActionIndex,
+            CodeFixTestBehaviors = CodeFixTestBehaviors.SkipFixAllCheck,
+        }.RunAsync(CancellationToken.None);
 
     private static Task<IReadOnlyList<string>> GetOfferedKeysAsync(string members) =>
         CodeFixProbe.GetOfferedKeysAsync<

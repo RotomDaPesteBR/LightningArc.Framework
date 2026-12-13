@@ -21,20 +21,20 @@ public class ResultValueUnsafeAccessCodeFixProvider : CodeFixProvider
     /// <summary>Equivalence key of the early return action.</summary>
     public const string EarlyReturnKey = "LARC001.EarlyReturn";
 
-    /// <summary>Equivalence key of the TryGetValue wrap action.</summary>
-    public const string TryGetValueKey = "LARC001.TryGetValue";
-
     private const string _earlyReturnTitle = "Return the error early";
     private const string _title = "Use TryGetValue instead";
 
     public sealed override ImmutableArray<string> FixableDiagnosticIds =>
         [ResultValueUnsafeAccessAnalyzer.DiagnosticId];
 
-    // No Fix All for the wrap: skipping a statement on failure is a per-site decision.
+    // Fix All covers the early return only.
     public sealed override FixAllProvider GetFixAllProvider() =>
-        SequentialFixAll.OnlyFor(
-            SequentialFixAll.Create("Value", CreateFixedDocument),
-            EarlyReturnKey
+        SequentialFixAll.Create(
+            "Value",
+            (document, root, model, memberAccess, key, cancellationToken) =>
+                key == EarlyReturnKey
+                    ? TryReturnEarly(document, root, model, memberAccess, cancellationToken)
+                    : null
         );
 
     public sealed override async Task RegisterCodeFixesAsync(CodeFixContext context)
@@ -62,72 +62,76 @@ public class ResultValueUnsafeAccessCodeFixProvider : CodeFixProvider
             return;
         }
 
-        foreach (
-            (string key, string title) in new[]
-            {
-                (EarlyReturnKey, _earlyReturnTitle),
-                (TryGetValueKey, _title),
-            }
-        )
+        Document? earlyReturn = TryReturnEarly(
+            context.Document,
+            root,
+            model,
+            memberAccess,
+            context.CancellationToken
+        );
+        if (earlyReturn != null)
         {
-            Document? fixedDocument = CreateFixedDocument(
-                context.Document,
-                root,
-                model,
-                memberAccess,
-                key,
-                context.CancellationToken
+            context.RegisterCodeFix(
+                CodeAction.Create(
+                    title: _earlyReturnTitle,
+                    createChangedDocument: _ => Task.FromResult(earlyReturn),
+                    equivalenceKey: EarlyReturnKey
+                ),
+                diagnostics: context.Diagnostics
             );
+        }
 
-            if (fixedDocument != null)
-            {
-                context.RegisterCodeFix(
-                    CodeAction.Create(
-                        title: title,
-                        createChangedDocument: _ => Task.FromResult(fixedDocument),
-                        equivalenceKey: key
-                    ),
-                    diagnostics: context.Diagnostics
-                );
-            }
+        Document? wrapped = TryWrap(context.Document, root, model, memberAccess);
+        if (wrapped != null)
+        {
+            // Without a key no Fix All is offered: skipping a statement on failure is a
+            // decision to take at each site.
+#pragma warning disable RS1010
+            context.RegisterCodeFix(
+                CodeAction.Create(
+                    title: _title,
+                    createChangedDocument: _ => Task.FromResult(wrapped),
+                    equivalenceKey: null
+                ),
+                diagnostics: context.Diagnostics
+            );
+#pragma warning restore RS1010
         }
     }
 
     /// <summary>
-    /// Applies the action identified by <paramref name="equivalenceKey"/>, or returns null when
-    /// it must not be offered for this access.
+    /// Guards the access with an early return, or returns null when that must not be offered.
     /// </summary>
-    private static Document? CreateFixedDocument(
+    private static Document? TryReturnEarly(
         Document document,
         SyntaxNode root,
         SemanticModel model,
         MemberAccessExpressionSyntax memberAccess,
-        string? equivalenceKey,
         CancellationToken cancellationToken
     )
     {
-        StatementSyntax? statement = memberAccess
-            .AncestorsAndSelf()
-            .OfType<StatementSyntax>()
-            .FirstOrDefault();
+        StatementSyntax? statement = FindStatement(memberAccess);
+        StatementSyntax? anchor =
+            statement == null
+                ? null
+                : FindEarlyReturnAnchor(memberAccess, statement, model, cancellationToken);
 
-        if (statement == null)
-        {
-            return null;
-        }
+        return anchor == null ? null : InsertEarlyReturn(document, root, anchor, memberAccess);
+    }
 
-        if (equivalenceKey == EarlyReturnKey)
-        {
-            StatementSyntax? anchor = FindEarlyReturnAnchor(
-                memberAccess,
-                statement,
-                model,
-                cancellationToken
-            );
-            return anchor == null ? null : InsertEarlyReturn(document, root, anchor, memberAccess);
-        }
-
-        if (equivalenceKey != TryGetValueKey || !WrapSafety.CanWrap(statement, memberAccess, model))
+    /// <summary>
+    /// Wraps the statement in a TryGetValue check, or returns null when that must not be
+    /// offered.
+    /// </summary>
+    private static Document? TryWrap(
+        Document document,
+        SyntaxNode root,
+        SemanticModel model,
+        MemberAccessExpressionSyntax memberAccess
+    )
+    {
+        StatementSyntax? statement = FindStatement(memberAccess);
+        if (statement == null || !WrapSafety.CanWrap(statement, memberAccess, model))
         {
             return null;
         }
@@ -135,6 +139,9 @@ public class ResultValueUnsafeAccessCodeFixProvider : CodeFixProvider
         string name = FixerSyntax.UniqueLocalName(model, statement.SpanStart, "value");
         return Wrap(document, root, model, memberAccess, statement, name);
     }
+
+    private static StatementSyntax? FindStatement(MemberAccessExpressionSyntax memberAccess) =>
+        memberAccess.AncestorsAndSelf().OfType<StatementSyntax>().FirstOrDefault();
 
     /// <summary>
     /// Returns the statement the early return goes before, or null when the action must not be
