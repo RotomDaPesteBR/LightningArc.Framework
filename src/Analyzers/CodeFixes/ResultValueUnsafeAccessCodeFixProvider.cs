@@ -30,8 +30,12 @@ public class ResultValueUnsafeAccessCodeFixProvider : CodeFixProvider
     public sealed override ImmutableArray<string> FixableDiagnosticIds =>
         [ResultValueUnsafeAccessAnalyzer.DiagnosticId];
 
+    // No Fix All for the wrap: skipping a statement on failure is a per-site decision.
     public sealed override FixAllProvider GetFixAllProvider() =>
-        SequentialFixAll.Create("Value", CreateFixedDocument);
+        SequentialFixAll.OnlyFor(
+            SequentialFixAll.Create("Value", CreateFixedDocument),
+            EarlyReturnKey
+        );
 
     public sealed override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {

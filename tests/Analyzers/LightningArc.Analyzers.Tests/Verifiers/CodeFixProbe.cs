@@ -32,6 +32,99 @@ public static class CodeFixProbe
         where TAnalyzer : DiagnosticAnalyzer, new()
         where TCodeFix : CodeFixProvider, new()
     {
+        using AdhocWorkspace workspace = new();
+        (Document document, ImmutableArray<Diagnostic> diagnostics) = await AnalyzeAsync<TAnalyzer>(
+            workspace,
+            source,
+            excludedReferences
+        );
+        Diagnostic diagnostic = diagnostics[0];
+
+        List<string> keys = [];
+        CodeFixContext context = new(
+            document,
+            diagnostic,
+            (CodeAction action, ImmutableArray<Diagnostic> _) => keys.Add(action.EquivalenceKey!),
+            CancellationToken.None
+        );
+        await new TCodeFix().RegisterCodeFixesAsync(context);
+
+        return keys;
+    }
+
+    /// <summary>
+    /// Runs Fix All for <paramref name="scope"/>, triggered on the first diagnostic of
+    /// <paramref name="source"/>. The testing library cannot drive the span based scopes, so
+    /// the <see cref="FixAllContext"/> is built here.
+    /// </summary>
+    /// <param name="source">The source, optionally containing test markup.</param>
+    /// <param name="equivalenceKey">The equivalence key of the action to apply.</param>
+    /// <param name="scope">A scope the provider declares as supported.</param>
+    /// <returns>
+    /// The fixed source with <c>\n</c> line endings, or <see langword="null"/> when the
+    /// provider produces no Fix All action.
+    /// </returns>
+    /// <exception cref="InvalidOperationException">
+    /// The source does not compile, the analyzer reported nothing, or the scope is not
+    /// supported.
+    /// </exception>
+    public static async Task<string?> ApplyFixAllAsync<TAnalyzer, TCodeFix>(
+        string source,
+        string equivalenceKey,
+        FixAllScope scope
+    )
+        where TAnalyzer : DiagnosticAnalyzer, new()
+        where TCodeFix : CodeFixProvider, new()
+    {
+        using AdhocWorkspace workspace = new();
+        (Document document, ImmutableArray<Diagnostic> diagnostics) = await AnalyzeAsync<TAnalyzer>(
+            workspace,
+            source,
+            excludedReferences: null
+        );
+
+        TCodeFix codeFix = new();
+        FixAllProvider provider = codeFix.GetFixAllProvider()!;
+        if (!provider.GetSupportedFixAllScopes().Contains(scope))
+        {
+            throw new InvalidOperationException($"{typeof(TCodeFix).Name} does not support {scope}.");
+        }
+
+        FixAllContext context = new(
+            document,
+            diagnostics[0].Location.SourceSpan,
+            codeFix,
+            scope,
+            equivalenceKey,
+            codeFix.FixableDiagnosticIds,
+            new FixedDiagnostics(diagnostics),
+            CancellationToken.None
+        );
+        CodeAction? action = await provider.GetFixAsync(context);
+        if (action == null)
+        {
+            return null;
+        }
+
+        ApplyChangesOperation operation = (
+            await action.GetOperationsAsync(CancellationToken.None)
+        )
+            .OfType<ApplyChangesOperation>()
+            .Single();
+        SourceText text = await operation
+            .ChangedSolution.GetDocument(document.Id)!
+            .GetTextAsync(CancellationToken.None);
+
+        return text.ToString().ReplaceLineEndings("\n");
+    }
+
+    private static async Task<(Document, ImmutableArray<Diagnostic>)> AnalyzeAsync<TAnalyzer>(
+        AdhocWorkspace workspace,
+        string source,
+        IEnumerable<Assembly>? excludedReferences
+    )
+        where TAnalyzer : DiagnosticAnalyzer, new()
+    {
         TestFileMarkupParser.GetSpans(source, out string code, out ImmutableArray<TextSpan> _);
 
         ImmutableArray<MetadataReference> frameworkReferences =
@@ -50,7 +143,6 @@ public static class CodeFixProbe
             ? OutputKind.ConsoleApplication
             : OutputKind.DynamicallyLinkedLibrary;
 
-        using AdhocWorkspace workspace = new();
         Project project = workspace
             .AddProject("Probe", LanguageNames.CSharp)
             .WithCompilationOptions(new CSharpCompilationOptions(outputKind))
@@ -82,22 +174,29 @@ public static class CodeFixProbe
             .WithAnalyzers([new TAnalyzer()])
             .GetAnalyzerDiagnosticsAsync(CancellationToken.None);
 
-        Diagnostic diagnostic = diagnostics
-            .OrderBy(d => d.Location.SourceSpan.Start)
-            .FirstOrDefault()
-            ?? throw new InvalidOperationException(
+        return diagnostics.IsEmpty
+            ? throw new InvalidOperationException(
                 $"{typeof(TAnalyzer).Name} reported no diagnostic for the probed source."
-            );
+            )
+            : (document, [.. diagnostics.OrderBy(d => d.Location.SourceSpan.Start)]);
+    }
 
-        List<string> keys = [];
-        CodeFixContext context = new(
-            document,
-            diagnostic,
-            (CodeAction action, ImmutableArray<Diagnostic> _) => keys.Add(action.EquivalenceKey!),
-            CancellationToken.None
-        );
-        await new TCodeFix().RegisterCodeFixesAsync(context);
+    private sealed class FixedDiagnostics(ImmutableArray<Diagnostic> diagnostics)
+        : FixAllContext.DiagnosticProvider
+    {
+        public override Task<IEnumerable<Diagnostic>> GetAllDiagnosticsAsync(
+            Project project,
+            CancellationToken cancellationToken
+        ) => Task.FromResult<IEnumerable<Diagnostic>>(diagnostics);
 
-        return keys;
+        public override Task<IEnumerable<Diagnostic>> GetDocumentDiagnosticsAsync(
+            Document document,
+            CancellationToken cancellationToken
+        ) => Task.FromResult<IEnumerable<Diagnostic>>(diagnostics);
+
+        public override Task<IEnumerable<Diagnostic>> GetProjectDiagnosticsAsync(
+            Project project,
+            CancellationToken cancellationToken
+        ) => Task.FromResult<IEnumerable<Diagnostic>>([]);
     }
 }

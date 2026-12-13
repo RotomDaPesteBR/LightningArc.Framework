@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
@@ -55,6 +56,14 @@ internal static class SequentialFixAll
                 await FixDocumentAsync(context, document, diagnostics, find, apply)
                     .ConfigureAwait(false)
         );
+
+    /// <summary>
+    /// Restricts <paramref name="provider"/> to the action identified by
+    /// <paramref name="equivalenceKey"/>. Roslyn asks for one provider per code fix, not per
+    /// action, so for any other key this one returns no Fix All action.
+    /// </summary>
+    public static FixAllProvider OnlyFor(FixAllProvider provider, string equivalenceKey) =>
+        new SingleActionFixAllProvider(provider, equivalenceKey);
 
     private static async Task<Document> FixDocumentAsync<TNode>(
         FixAllContext context,
@@ -124,5 +133,21 @@ internal static class SequentialFixAll
         }
 
         return current;
+    }
+
+    private sealed class SingleActionFixAllProvider(FixAllProvider inner, string equivalenceKey)
+        : FixAllProvider
+    {
+        public override IEnumerable<FixAllScope> GetSupportedFixAllScopes() =>
+            inner.GetSupportedFixAllScopes();
+
+        public override IEnumerable<string> GetSupportedFixAllDiagnosticIds(
+            CodeFixProvider originalCodeFixProvider
+        ) => inner.GetSupportedFixAllDiagnosticIds(originalCodeFixProvider);
+
+        public override Task<CodeAction?> GetFixAsync(FixAllContext fixAllContext) =>
+            fixAllContext.CodeActionEquivalenceKey == equivalenceKey
+                ? inner.GetFixAsync(fixAllContext)
+                : Task.FromResult<CodeAction?>(null);
     }
 }

@@ -2,6 +2,7 @@ using LightningArc.Analyzers;
 using LightningArc.Analyzers.CodeFixes;
 using LightningArc.Analyzers.Tests.Verifiers;
 using LightningArc.Results;
+using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp.Testing;
 using Microsoft.CodeAnalysis.Testing;
 using TUnit.Core;
@@ -197,14 +198,9 @@ public class ResultValueUnsafeAccessTests
             }
             """;
 
-        await CodeFixVerifier<
-            ResultValueUnsafeAccessAnalyzer,
-            ResultValueUnsafeAccessCodeFixProvider
-        >.VerifyCodeFixAsync(
+        await VerifyWrapAsync(
             code,
-            fixedCode,
-            ResultValueUnsafeAccessCodeFixProvider.TryGetValueKey
-        );
+            fixedCode);
     }
 
     [Test]
@@ -552,32 +548,25 @@ public class ResultValueUnsafeAccessTests
             """
         );
 
-        await CodeFixVerifier<
-            ResultValueUnsafeAccessAnalyzer,
-            ResultValueUnsafeAccessCodeFixProvider
-        >.VerifyCodeFixAsync(
+        await VerifyWrapAsync(
             code,
-            fixedCode,
-            ResultValueUnsafeAccessCodeFixProvider.TryGetValueKey
-        );
+            fixedCode);
     }
 
     [Test]
-    public async Task Wrap_FixAll_Two_Statements_Uses_Distinct_Names()
+    public async Task Wrap_Applied_Twice_Uses_Distinct_Names()
     {
-        await CodeFixVerifier<
-            ResultValueUnsafeAccessAnalyzer,
-            ResultValueUnsafeAccessCodeFixProvider
-        >.VerifyCodeFixAsync(
-            InClass(
-                """
-                void M(Result<int> a, Result<int> b)
-                {
-                    Use(a.[|Value|]);
-                    Use(b.[|Value|]);
-                }
-                """
-            ),
+        string code = InClass(
+            """
+            void M(Result<int> a, Result<int> b)
+            {
+                Use(a.[|Value|]);
+                Use(b.[|Value|]);
+            }
+            """
+        );
+        await VerifyWrapAsync(
+            code,
             InClass(
                 """
                 void M(Result<int> a, Result<int> b)
@@ -593,9 +582,35 @@ public class ResultValueUnsafeAccessTests
                     }
                 }
                 """
-            ),
-            ResultValueUnsafeAccessCodeFixProvider.TryGetValueKey
+            )
         );
+    }
+
+    [Test]
+    [Arguments(ResultValueUnsafeAccessCodeFixProvider.TryGetValueKey, false)]
+    [Arguments(ResultValueUnsafeAccessCodeFixProvider.EarlyReturnKey, true)]
+    public async Task FixAll_Is_Produced_Only_For_The_Early_Return(string key, bool produced)
+    {
+        // Mass-applying the wrap would silently skip every statement on failure.
+        string? fixedCode = await CodeFixProbe.ApplyFixAllAsync<
+            ResultValueUnsafeAccessAnalyzer,
+            ResultValueUnsafeAccessCodeFixProvider
+        >(
+            InClass(
+                """
+                Result<int> M(Result<int> a, Result<int> b)
+                {
+                    Use(a.[|Value|]);
+                    Use(b.[|Value|]);
+                    return 0;
+                }
+                """
+            ),
+            key,
+            FixAllScope.Document
+        );
+
+        await Assert.That(fixedCode != null).IsEqualTo(produced);
     }
 
     [Test]
@@ -798,10 +813,7 @@ public class ResultValueUnsafeAccessTests
     [Arguments("#region Keep\nUse(0);\n#endregion")]
     public async Task Wrap_Preserves_Leading_Trivia(string leading)
     {
-        await CodeFixVerifier<
-            ResultValueUnsafeAccessAnalyzer,
-            ResultValueUnsafeAccessCodeFixProvider
-        >.VerifyCodeFixAsync(
+        await VerifyWrapAsync(
             InClass(
                 $$"""
                 void M(Result<int> r)
@@ -824,9 +836,7 @@ public class ResultValueUnsafeAccessTests
                     """
                 )
                 // The formatter indents a directive that moves onto the new 'if'.
-                .Replace("\n#endregion", "\n        #endregion"),
-            ResultValueUnsafeAccessCodeFixProvider.TryGetValueKey
-        );
+                .Replace("\n#endregion", "\n        #endregion"));
     }
 
     [Test]
@@ -976,14 +986,9 @@ public class ResultValueUnsafeAccessTests
                 """
             );
 
-        return CodeFixVerifier<
-            ResultValueUnsafeAccessAnalyzer,
-            ResultValueUnsafeAccessCodeFixProvider
-        >.VerifyCodeFixAsync(
+        return VerifyWrapAsync(
             Program(statement),
-            Program($"if (a.TryGetValue(out var value))\n{{\n    {fixedStatement}\n}}"),
-            ResultValueUnsafeAccessCodeFixProvider.TryGetValueKey
-        );
+            Program($"if (a.TryGetValue(out var value))\n{{\n    {fixedStatement}\n}}"));
     }
 
     [Test]
@@ -1031,6 +1036,22 @@ public class ResultValueUnsafeAccessTests
             InClass(fixedMembers),
             ResultValueUnsafeAccessCodeFixProvider.EarlyReturnKey
         );
+
+    // Fix All is not available for the wrap, so the harness must see it leave the source alone.
+    private static Task VerifyWrapAsync(string code, string fixedCode)
+    {
+        CodeFixTest test = new()
+        {
+            TestCode = code,
+            FixedCode = fixedCode,
+            BatchFixedCode = code,
+            CodeActionEquivalenceKey = ResultValueUnsafeAccessCodeFixProvider.TryGetValueKey,
+        };
+        // The unchanged source still has its diagnostics; by default they would not be expected.
+        test.BatchFixedState.MarkupHandling = MarkupMode.Allow;
+
+        return test.RunAsync(CancellationToken.None);
+    }
 
     private static Task<IReadOnlyList<string>> GetOfferedKeysAsync(string members) =>
         CodeFixProbe.GetOfferedKeysAsync<

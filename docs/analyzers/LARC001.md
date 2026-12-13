@@ -54,7 +54,9 @@ In top-level programs, a variable used by any later top-level statement counts a
 
 Comments and directives above the statement move above the new `if`. Only direct reads of the flagged receiver are replaced by the variable; reads inside lambdas, local functions, queries and `nameof` stay as written.
 
-Limitations: the wrap skips the whole statement on failure, where the original threw. Fix All applies the fixes one at a time, so wraps in the same block get distinct variable names.
+Limitations: the wrap skips the whole statement on failure, where the original threw.
+
+**Fix All** covers only **Return the error early**. Skipping a statement on failure is a decision to take at each site, so choosing Fix All on **Use TryGetValue instead** changes nothing.
 
 ## Suppression
 
