@@ -234,23 +234,109 @@ public class ValueObjectRecordTypeTests
     }
 
     [Test]
-    public async Task CodeFix_With_Typed_Equals_Overload_Offers_Fix()
+    [Arguments("public record R { public bool Equals(R? other) => true; }", "CS8872")]
+    [Arguments("public sealed record R { bool Equals(R? other) => true; }", "CS8873")]
+    [Arguments("public sealed record R { public static bool Equals(R? other) => true; }", "CS8877")]
+    [Arguments("public sealed record R { public int Equals(R? other) => 0; }", "CS8874")]
+    [Arguments("public record R { public void Clone() { } }", "CS8859")]
+    [Arguments("public record R { public int Clone { get; } }", "CS8859")]
+    [Arguments("public record R { public class Clone { } }", "CS8859")]
+    public async Task Record_Rejects_The_Shapes_The_Fix_Withholds(string source, string errorId)
     {
-        // Pin: a typed `Equals(T)` overload (e.g. `IEquatable<T>`) is
-        // record-compatible — only `Equals(object)` / `GetHashCode()`
-        // overrides withhold the swap.
-        const string source = """
-            public class MyValueObject
-            {
-                public string Value => "test";
-                public bool Equals(MyValueObject? other) => other is not null && other.Value == Value;
-            }
-            """;
+        // Pins the compiler rules behind the "not offered" cases below.
+        CSharpCompilation compilation = CSharpCompilation.Create(
+            "RecordRules",
+            [CSharpSyntaxTree.ParseText("#nullable enable\n" + source)],
+            [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
+        );
 
+        IEnumerable<string> errorIds = compilation
+            .GetDiagnostics()
+            .Where(d => d.Severity == DiagnosticSeverity.Error)
+            .Select(d => d.Id);
+
+        await Assert.That(errorIds).Contains(errorId);
+    }
+
+    [Test]
+    [Arguments("public class Vo { public bool Equals(Vo other) => true; }")]
+    [Arguments("public class Vo { public bool Equals(Vo? other) => true; }")]
+    [Arguments("public sealed class Vo { bool Equals(Vo? other) => true; }")]
+    [Arguments("public sealed class Vo { public static bool Equals(Vo? other) => true; }")]
+    [Arguments("public sealed class Vo { public int Equals(Vo? other) => 0; }")]
+    [Arguments("public class Vo<T> { public bool Equals(Vo<T>? other) => true; }")]
+    [Arguments("public class Vo { public void Clone() { } }")]
+    [Arguments("public class Vo { public int Clone { get; } }")]
+    [Arguments("public class Vo { public class Clone { } }")]
+    public async Task CodeFix_Offers_No_Fix_When_Record_Would_Reject_A_Member(string source)
+    {
+        await Assert.That(await CountFixesOfferedAsync(source)).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("public sealed class Vo { public bool Equals(Vo? other) => true; }")]
+    [Arguments("public class Vo { public virtual bool Equals(Vo? other) => true; }")]
+    public async Task CodeFix_With_Typed_Equals_Overload_Offers_Fix(string source)
+    {
+        // Pin: a typed `Equals(T)` (e.g. `IEquatable<T>`) that a record accepts —
+        // public and either virtual or in a sealed type — keeps the fix.
         await Assert.That(await CountFixesOfferedAsync(source)).IsEqualTo(1);
     }
 
-    private static async Task<int> CountFixesOfferedAsync(string source)
+    [Test]
+    public async Task Fix_Not_Offered_When_Derived_Class_Is_In_Another_File()
+    {
+        await Assert
+            .That(
+                await CountFixesOfferedAsync(
+                    "public class Vo { }",
+                    secondFile: "public class Derived : Vo { }"
+                )
+            )
+            .IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Fix_Not_Offered_When_Derived_Class_Is_In_Referencing_Project()
+    {
+        await Assert
+            .That(
+                await CountFixesOfferedAsync(
+                    "public class Vo { }",
+                    referencingProject: "public class Derived : Vo { }"
+                )
+            )
+            .IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Fix_Not_Offered_When_Generic_Class_Has_Derived_Class()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            public class [|MyValueObject|]<T> : IValueObject<T>
+            {
+                public T Value => default!;
+            }
+
+            public class Derived : MyValueObject<int> { }
+            """;
+
+        IReadOnlyList<string> keys = await CodeFixProbe.GetOfferedKeysAsync<
+            ValueObjectRecordTypeAnalyzer,
+            ValueObjectRecordTypeCodeFixProvider
+        >(code);
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    private static async Task<int> CountFixesOfferedAsync(
+        string source,
+        string? secondFile = null,
+        string? referencingProject = null
+    )
     {
         // GAP-8 guard pins: the diagnostic still fires on these types, but the
         // provider must decline to offer the class->record swap. Drive the
@@ -258,10 +344,44 @@ public class ValueObjectRecordTypeTests
         // CodeFixVerifier cannot express "diagnostic present, no fix offered".
         using AdhocWorkspace workspace = new();
         // The core library reference lets the provider resolve the base type as object.
-        Document document = workspace
+        MetadataReference core = MetadataReference.CreateFromFile(typeof(object).Assembly.Location);
+        CSharpCompilationOptions options = new(OutputKind.DynamicallyLinkedLibrary);
+        Project project = workspace
             .AddProject("Guards", LanguageNames.CSharp)
-            .AddMetadataReference(MetadataReference.CreateFromFile(typeof(object).Assembly.Location))
-            .AddDocument("Guard.cs", source);
+            .WithCompilationOptions(options)
+            .AddMetadataReference(core);
+        Document document = project.AddDocument("Guard.cs", source);
+        Solution solution = document.Project.Solution;
+
+        if (secondFile != null)
+        {
+            solution = document.Project.AddDocument("Second.cs", secondFile).Project.Solution;
+        }
+
+        if (referencingProject != null)
+        {
+            Project other = solution
+                .AddProject("Consumer", "Consumer", LanguageNames.CSharp)
+                .WithCompilationOptions(options)
+                .AddMetadataReference(core)
+                .AddProjectReference(new ProjectReference(project.Id));
+            solution = other.AddDocument("Consumer.cs", referencingProject).Project.Solution;
+        }
+
+        // A "not offered" result only means something if the fixture compiles.
+        foreach (Project candidate in solution.Projects)
+        {
+            Compilation? compilation = await candidate.GetCompilationAsync(CancellationToken.None);
+            await Assert
+                .That(
+                    compilation!
+                        .GetDiagnostics()
+                        .Where(d => d.Severity == DiagnosticSeverity.Error)
+                )
+                .IsEmpty();
+        }
+
+        document = solution.GetDocument(document.Id)!;
 
         SyntaxTree? tree = await document.GetSyntaxTreeAsync(CancellationToken.None);
         await Assert.That(tree).IsNotNull();

@@ -8,6 +8,7 @@ using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.FindSymbols;
 using static Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
 
 namespace LightningArc.Analyzers.CodeFixes;
@@ -54,8 +55,8 @@ public class ValueObjectRecordTypeCodeFixProvider : CodeFixProvider
         // equality or construction semantics — converting to a record would
         // silently change runtime behavior. Syntax-only check. Only true
         // `object`-equality overrides
-        // withhold: a typed `Equals(T)` overload (e.g. `IEquatable<T>`) is
-        // record-compatible and still offers the fix.
+        // withhold here: whether a typed `Equals(T)` (e.g. `IEquatable<T>`) is
+        // record-compatible is checked against the symbol below.
         // Constructor-shape decision: both block-bodied (`{ ... }`, including
         // an empty block) and expression-bodied (`=> ...`) constructors count
         // as user-written bodies and withhold the fix. A declaration with
@@ -87,12 +88,28 @@ public class ValueObjectRecordTypeCodeFixProvider : CodeFixProvider
         }
 
         // Only this declaration is rewritten, so other partial parts would still say
-        // `class` (CS0261), and a derived class cannot inherit from a record (CS8865).
+        // `class` (CS0261). Records also reserve `Clone` (CS8859) and constrain
+        // `Equals(Self)`.
         if (
             symbol.DeclaringSyntaxReferences.Length > 1
-            || await HasDerivedClassAsync(semanticModel!.Compilation, symbol, context.CancellationToken)
-                .ConfigureAwait(false)
+            || symbol.GetMembers("Clone").Length > 0
+            || HasRejectedSelfEquals(symbol)
         )
+        {
+            return;
+        }
+
+        // A derived class cannot inherit from a record (CS8865).
+        var derived = await SymbolFinder
+            .FindDerivedClassesAsync(
+                symbol,
+                context.Document.Project.Solution,
+                transitive: false,
+                projects: null,
+                cancellationToken: context.CancellationToken
+            )
+            .ConfigureAwait(false);
+        if (derived.Any())
         {
             return;
         }
@@ -108,41 +125,25 @@ public class ValueObjectRecordTypeCodeFixProvider : CodeFixProvider
     }
 
     /// <summary>
-    /// True when a class declared in <paramref name="compilation"/> derives directly from
-    /// <paramref name="baseClass"/>. Projects that reference this one are not searched.
+    /// True when <paramref name="type"/> declares an <c>Equals(Self)</c> that a record would
+    /// reject in place of its synthesized one: it must be a public instance method returning
+    /// <c>bool</c> (CS8873, CS8877, CS8874), and overridable unless the type is sealed
+    /// (CS8872).
     /// </summary>
-    private static async Task<bool> HasDerivedClassAsync(
-        Compilation compilation,
-        INamedTypeSymbol baseClass,
-        CancellationToken cancellationToken
-    )
-    {
-        foreach (SyntaxTree tree in compilation.SyntaxTrees)
-        {
-            SyntaxNode root = await tree.GetRootAsync(cancellationToken).ConfigureAwait(false);
-            SemanticModel model = compilation.GetSemanticModel(tree);
-
-            foreach (var candidate in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (
-                    candidate.BaseList != null
-                    && SymbolEqualityComparer.Default.Equals(
-                        model
-                            .GetDeclaredSymbol(candidate, cancellationToken)
-                            ?.BaseType?.OriginalDefinition,
-                        baseClass
-                    )
+    private static bool HasRejectedSelfEquals(INamedTypeSymbol type) =>
+        type.GetMembers("Equals")
+            .OfType<IMethodSymbol>()
+            .Any(method =>
+                method is { Arity: 0, Parameters.Length: 1 }
+                && method.Parameters[0].RefKind == RefKind.None
+                && SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, type)
+                && (
+                    method.DeclaredAccessibility != Accessibility.Public
+                    || method.IsStatic
+                    || method.ReturnType.SpecialType != SpecialType.System_Boolean
+                    || !(type.IsSealed || method.IsVirtual || method.IsAbstract)
                 )
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
+            );
 
     /// <summary>
     /// True for an <c>Equals(object[?])</c> override: the signature a record

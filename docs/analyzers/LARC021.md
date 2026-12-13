@@ -41,6 +41,8 @@ dotnet_diagnostic.LARC021.severity = none
 
 Only nullable-annotated ValueObjects trigger the rule; a non-nullable-annotated ValueObject is exempt. Like [LARC020](LARC020.md), recognition is structural via `ValueObjectTypeRecognizer`.
 
+The code fix substitutes `string.Empty` when the value is null. It uses `?.Value` only when `Value` is a `string`; otherwise it uses `?.ToString()`, so the resulting text is whatever that type's `ToString()` returns. The whole reported expression is kept as the receiver and parenthesized when needed (conditional, coalesce, cast, `await` and similar).
+
 ## Related
 
 - [LARC020](LARC020.md) — implicit string to ValueObject conversion
