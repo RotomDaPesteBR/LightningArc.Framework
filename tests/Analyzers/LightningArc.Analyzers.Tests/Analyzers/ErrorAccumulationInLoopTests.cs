@@ -451,14 +451,34 @@ public class ErrorAccumulationInLoopTests
             """
         );
 
+    // Only a derived type with its own "+" can be accumulated with "+=" at all.
     [Test]
-    public async Task Fix_Not_Offered_For_Derived_Error_Accumulator() =>
-        await AssertNotOfferedAsync(
-            """
-            AggregateError? errors = null;
-            foreach (var e in es) { errors += e; }
+    public async Task Fix_Not_Offered_For_Derived_Error_Accumulator()
+    {
+        IReadOnlyList<string> keys = await ProbeAsync(
+            $$"""
+            {{Usings}}
+
+            class MyError : Error
+            {
+                private MyError() : base(1, 1, "x") {}
+
+                public static MyError operator +(MyError? left, Error? right) => new();
+            }
+
+            class C
+            {
+                void M(List<Error> es)
+                {
+                    MyError? errors = null;
+                    foreach (var e in es) { errors += e; }
+                }
+            }
             """
         );
+
+        await Assert.That(keys).IsEmpty();
+    }
 
     [Test]
     public async Task Fix_Not_Offered_When_Accumulator_Outlives_An_Outer_Loop() =>

@@ -377,7 +377,7 @@ public class RepositoryNeverUsesTransactionTests
     [Arguments("""var c = conn; c = GetConnection(_other); c.QueryAsync("x");""")]
     [Arguments("""var a = GetConnection(_other); var b = a; b.QueryAsync("x");""")]
     [Arguments("""IDbConnection? c = null; c ??= new FakeConnection(); c.QueryAsync("x");""")]
-    [Arguments("""var (c, n) = (new FakeConnection(), 1); c.QueryAsync("x");""")]
+    [Arguments("""var (c, k) = (new FakeConnection(), 1); c.QueryAsync("x");""")]
     [Arguments("""var c = n > 0 ? conn : new FakeConnection(); c.QueryAsync("x");""")]
     [Arguments("""DbStubs.QueryAsync(_shared, "x");""")]
     [Arguments("""DbStubs.QueryAsync(sql: "x", connection: GetConnection(_other));""")]

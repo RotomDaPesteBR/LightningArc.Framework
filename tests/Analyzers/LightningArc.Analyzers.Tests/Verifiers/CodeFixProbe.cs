@@ -22,7 +22,9 @@ public static class CodeFixProbe
     /// </summary>
     /// <param name="source">The source, optionally containing test markup.</param>
     /// <param name="excludedReferences">Project assemblies to leave out of the compilation.</param>
-    /// <exception cref="InvalidOperationException">The analyzer reported nothing.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The source does not compile, or the analyzer reported nothing.
+    /// </exception>
     public static async Task<IReadOnlyList<string>> GetOfferedKeysAsync<TAnalyzer, TCodeFix>(
         string source,
         IEnumerable<Assembly>? excludedReferences = null
@@ -63,6 +65,19 @@ public static class CodeFixProbe
         Compilation compilation = (
             await document.Project.GetCompilationAsync(CancellationToken.None)
         )!;
+
+        // A broken fixture would let a "not offered" assertion pass vacuously.
+        List<Diagnostic> errors = compilation
+            .GetDiagnostics(CancellationToken.None)
+            .Where(d => d.Severity == DiagnosticSeverity.Error)
+            .ToList();
+        if (errors.Count > 0)
+        {
+            throw new InvalidOperationException(
+                "The probed source does not compile:\n" + string.Join("\n", errors)
+            );
+        }
+
         ImmutableArray<Diagnostic> diagnostics = await compilation
             .WithAnalyzers([new TAnalyzer()])
             .GetAnalyzerDiagnosticsAsync(CancellationToken.None);
