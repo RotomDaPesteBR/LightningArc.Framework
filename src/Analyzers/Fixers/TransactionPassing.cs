@@ -62,37 +62,26 @@ internal static class TransactionPassing
             }
         }
 
-        if (candidates.Count == 0)
+        // Dropping a call may change how the others bind, so verify the reduced set again, until
+        // no call is dropped. Each round removes at least one.
+        while (candidates.Count > 0)
         {
-            return null;
+            (Document changed, List<Candidate> safe) = await ApplyAsync(
+                    document,
+                    root,
+                    candidates,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            if (safe.Count == candidates.Count)
+            {
+                return changed;
+            }
+
+            candidates = safe;
         }
 
-        (Document changed, List<Candidate> safe) = await ApplyAsync(
-                document,
-                root,
-                candidates,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        if (safe.Count == candidates.Count)
-        {
-            return changed;
-        }
-
-        if (safe.Count == 0)
-        {
-            return null;
-        }
-
-        // Dropping a call may change how the others bind, so verify the reduced set.
-        (Document reduced, List<Candidate> verified) = await ApplyAsync(
-                document,
-                root,
-                safe,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        return verified.Count == safe.Count ? reduced : null;
+        return null;
     }
 
     /// <summary>

@@ -406,4 +406,49 @@ public class RepositoryTransactionTests
 
         await AnalyzerVerifier<RepositoryTransactionAnalyzer>.VerifyAnalyzerAsync(code);
     }
+
+    [Test]
+    public async Task FixAll_Skips_Only_The_Calls_That_Cannot_Take_The_Transaction()
+    {
+        // The inner call would bind another overload, so it is dropped. The outer call is only
+        // safe while the inner one changes, so it drops out in the next round.
+        const string stubs = """
+            public static class DbStubs
+            {
+                public static Task<int> QueryAsync(this IDbConnection c, int id, IDbTransaction? tx = null) => Task.FromResult(id);
+                public static Task<string> QueryAsync(this IDbConnection c, int id, DbTransaction? tx) => Task.FromResult("");
+                public static Task ExecuteAsync(this IDbConnection c, object value, IDbTransaction? tx = null) => Task.CompletedTask;
+                public static Task ExecuteAsync(this IDbConnection c, Task<int> value, DbTransaction? tx) => Task.CompletedTask;
+                public static Task ExecuteAsync(this IDbConnection c, string sql, IDbTransaction? tx = null) => Task.CompletedTask;
+            }
+            """;
+        const string source = $$"""
+            {{FixUsings}}
+
+            {{stubs}}
+
+            public class MyRepository : RepositoryBase
+            {
+                public MyRepository(DbConnection conn, DbTransaction trans) : base(conn, trans) {}
+
+                public async Task First(IDbConnection conn) { await conn.[|ExecuteAsync|]("DELETE 1"); }
+
+                public async Task Second(IDbConnection conn) { await conn.[|ExecuteAsync|]("DELETE 2"); }
+
+                public async Task Third(IDbConnection conn) { await conn.[|ExecuteAsync|](conn.[|QueryAsync|](1)); }
+            }
+            """;
+
+        string fixedCode = (
+            await CodeFixProbe.ApplyFixAllAsync<
+                RepositoryTransactionAnalyzer,
+                RepositoryTransactionCodeFixProvider
+            >(source, nameof(RepositoryTransactionCodeFixProvider), FixAllScope.Document)
+        )!;
+
+        await Assert
+            .That(CodeFixProbe.ChangedMethods(source, fixedCode))
+            .IsEqualTo("First,Second");
+        await Assert.That(fixedCode.Split("tx: Transaction").Length - 1).IsEqualTo(2);
+    }
 }
