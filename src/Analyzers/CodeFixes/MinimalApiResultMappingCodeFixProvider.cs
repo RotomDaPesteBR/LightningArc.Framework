@@ -242,7 +242,7 @@ public class MinimalApiResultMappingCodeFixProvider : CodeFixProvider
         lambda
             .Body.DescendantNodesAndSelf(n => n is not AnonymousFunctionExpressionSyntax)
             .Any(n =>
-                n is TryStatementSyntax or UsingStatementSyntax
+                n is TryStatementSyntax or UsingStatementSyntax or CommonForEachStatementSyntax
                 || n is LocalDeclarationStatementSyntax local
                     && !local.UsingKeyword.IsKind(SyntaxKind.None)
             );

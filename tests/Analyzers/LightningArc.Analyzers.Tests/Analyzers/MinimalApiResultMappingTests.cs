@@ -468,6 +468,7 @@ public class MinimalApiResultMappingTests
         "[|() => { using (new System.IO.MemoryStream()) { return GetAsync(); } }|]"
     )]
     [Arguments("[|() => { lock (new object()) { return GetAsync(); } }|]")]
+    [Arguments("[|() => { foreach (var x in new[] { 1 }) return GetAsync(); return GetAsync(); }|]")]
     [Arguments("[|(ref int i) => GetAsync()|]")]
     [Arguments("(System.Func<Task<Result>>)([|() => GetAsync()|])")]
     [Arguments("[|async (Microsoft.AspNetCore.Http.HttpContext c) => c.Response.HasStarted ? Result.Success() : await GetAsync()|]")]
