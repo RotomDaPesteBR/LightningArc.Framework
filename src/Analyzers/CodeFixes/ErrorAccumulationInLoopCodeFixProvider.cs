@@ -270,8 +270,9 @@ public class ErrorAccumulationInLoopCodeFixProvider : CodeFixProvider
             return null;
         }
 
-        string listName = UniqueName(
-            scope,
+        string listName = FixerSyntax.UniqueLocalName(
+            semanticModel,
+            loop.SpanStart,
             accumulator.Identifier.ValueText + "List"
         );
 
@@ -377,32 +378,6 @@ public class ErrorAccumulationInLoopCodeFixProvider : CodeFixProvider
             .Any(a =>
                 a is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax
             );
-    }
-
-    private static string UniqueName(SyntaxNode scope, string baseName)
-    {
-        HashSet<string> taken = new(
-            scope
-                .DescendantNodesAndSelf()
-                .OfType<IdentifierNameSyntax>()
-                .Select(id => id.Identifier.ValueText)
-                .Concat(
-                    scope
-                        .DescendantNodesAndSelf()
-                        .OfType<VariableDeclaratorSyntax>()
-                        .Select(d => d.Identifier.ValueText)
-                )
-        );
-
-        string candidate = baseName;
-        int suffix = 2;
-        while (taken.Contains(candidate))
-        {
-            candidate = baseName + suffix;
-            suffix++;
-        }
-
-        return candidate;
     }
 
     /// <summary>

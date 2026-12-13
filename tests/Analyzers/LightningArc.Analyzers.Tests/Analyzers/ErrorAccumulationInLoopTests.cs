@@ -242,6 +242,43 @@ public class ErrorAccumulationInLoopTests
     }
 
     [Test]
+    public async Task CodeFix_Avoids_The_Name_Of_An_Unused_Parameter()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class C
+            {
+                void M(List<Error> es, int errorsList)
+                {
+                    Error? errors = null;
+                    foreach (var e in es) { [|errors += e|]; }
+                }
+            }
+            """;
+
+        const string fixedCode = $$"""
+            {{Usings}}
+
+            class C
+            {
+                void M(List<Error> es, int errorsList)
+                {
+                    Error? errors = null;
+                    var errorsList2 = new List<Error>();
+                    foreach (var e in es) { errorsList2.Add(e); }
+                    errors = Error.Aggregate(errorsList2);
+                }
+            }
+            """;
+
+        await CodeFixVerifier<
+            ErrorAccumulationInLoopAnalyzer,
+            ErrorAccumulationInLoopCodeFixProvider
+        >.VerifyCodeFixAsync(code, fixedCode);
+    }
+
+    [Test]
     public async Task For_Accumulation_Without_Collections_Using_CodeFix_Should_Add_Using()
     {
         const string code = """
