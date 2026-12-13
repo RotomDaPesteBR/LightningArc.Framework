@@ -17,7 +17,7 @@ internal static class WrapSafety
     /// </summary>
     public static bool CanWrap(
         StatementSyntax statement,
-        ExpressionSyntax access,
+        MemberAccessExpressionSyntax access,
         SemanticModel model
     )
     {
@@ -32,7 +32,9 @@ internal static class WrapSafety
             || statement.Parent is IfStatementSyntax { Else: not null }
             || statement.Parent == null
             // The wrap would also skip the statement on paths that never read the access.
-            || IsConditionallyEvaluated(access, statement)
+            || !IsDirectlyEvaluated(access, statement)
+            // The receiver would be out of scope in the new condition.
+            || UsesSymbolDeclaredIn(access.Expression, statement, model)
         )
         {
             return false;
@@ -41,6 +43,35 @@ internal static class WrapSafety
         return !DeclaresSymbolUsedLater(statement, model)
             && !LeavesVariableUnassigned(statement, model);
     }
+
+    /// <summary>
+    /// Determines whether running <paramref name="statement"/> itself always evaluates
+    /// <paramref name="access"/>: it is not inside a nested statement, a lambda, a local
+    /// function, a query or a conditionally evaluated expression.
+    /// </summary>
+    public static bool IsDirectlyEvaluated(ExpressionSyntax access, StatementSyntax statement) =>
+        access.FirstAncestorOrSelf<StatementSyntax>() == statement
+        && statement is not LocalFunctionStatementSyntax
+        && !access
+            .Ancestors()
+            .TakeWhile(node => node != statement)
+            .Any(node =>
+                node is QueryExpressionSyntax || ResultReturnContext.IsFunctionBoundary(node)
+            )
+        && !IsConditionallyEvaluated(access, statement);
+
+    private static bool UsesSymbolDeclaredIn(
+        ExpressionSyntax expression,
+        StatementSyntax statement,
+        SemanticModel model
+    ) =>
+        expression
+            .DescendantNodesAndSelf()
+            .OfType<IdentifierNameSyntax>()
+            .Select(id => model.GetSymbolInfo(id).Symbol)
+            .Where(symbol => symbol is ILocalSymbol or IRangeVariableSymbol or IParameterSymbol)
+            .SelectMany(symbol => symbol!.DeclaringSyntaxReferences)
+            .Any(reference => statement.Span.Contains(reference.Span));
 
     private static bool IsConditionallyEvaluated(
         ExpressionSyntax access,
@@ -62,7 +93,10 @@ internal static class WrapSafety
                         && assignment.IsKind(SyntaxKind.CoalesceAssignmentExpression),
                     ConditionalAccessExpressionSyntax conditionalAccess => node
                         == conditionalAccess.WhenNotNull,
-                    SwitchExpressionArmSyntax => true,
+                    ForStatementSyntax loop => loop.Incrementors.Contains(node),
+                    // The body runs first and may leave the loop.
+                    DoStatementSyntax loop => node == loop.Condition,
+                    SwitchExpressionArmSyntax or WhenClauseSyntax or CatchClauseSyntax => true,
                     _ => false,
                 }
             );
@@ -78,10 +112,15 @@ internal static class WrapSafety
                 .OfType<ISymbol>(),
         ];
 
-        // Sections of a switch share one declaration space.
-        SyntaxNode scope = statement.Parent is SwitchSectionSyntax section
-            ? section.Parent!
-            : statement.Parent!;
+        SyntaxNode scope = statement.Parent switch
+        {
+            // Sections of a switch share one declaration space.
+            SwitchSectionSyntax section => section.Parent!,
+            // Top-level locals are visible to every later global statement.
+            GlobalStatementSyntax global => global.Parent!,
+            SyntaxNode parent => parent,
+            null => statement,
+        };
 
         return declared.Length > 0
             && scope

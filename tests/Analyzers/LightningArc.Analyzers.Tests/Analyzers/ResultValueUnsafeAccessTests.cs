@@ -647,6 +647,224 @@ public class ResultValueUnsafeAccessTests
     }
 
     [Test]
+    [Arguments("Use(results.Select(x => x.[|Value|]).ToList());")]
+    [Arguments("Use((from x in results select x.[|Value|]).ToList());")]
+    [Arguments("Use(Get(out var other) + other.[|Value|]);")]
+    [Arguments("Register(() => r.[|Value|]);")]
+    [Arguments("Register(delegate { Use(0); }, () => r.[|Value|]);")]
+    public async Task Wrap_Not_Offered_Across_Deferred_Or_Inner_Scopes(string statement)
+    {
+        var keys = await CodeFixProbe.GetOfferedKeysAsync<
+            ResultValueUnsafeAccessAnalyzer,
+            ResultValueUnsafeAccessCodeFixProvider
+        >(
+            $$"""
+            using System;
+            using System.Collections.Generic;
+            using System.Linq;
+            using LightningArc.Results;
+
+            class Program
+            {
+                static void Use<T>(T value) { }
+
+                static void Register(Func<int> callback) { }
+
+                static void Register(Action first, Func<int> callback) { }
+
+                static int Get(out Result<int> other)
+                {
+                    other = Result.Success(1);
+                    return 0;
+                }
+
+                void M(Result<int> r, List<Result<int>> results)
+                {
+                    {{statement}}
+                }
+            }
+            """
+        );
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("var x = r.[|Value|];\nSystem.Console.WriteLine(x);")]
+    [Arguments("int x;\nx = r.[|Value|];\nSystem.Console.WriteLine(x);")]
+    public async Task Wrap_Not_Offered_In_TopLevel_Program_When_Local_Used_Later(string statements)
+    {
+        var keys = await GetTopLevelKeysAsync(statements);
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    public async Task Wrap_Offered_In_TopLevel_Program_When_Local_Unused()
+    {
+        var keys = await GetTopLevelKeysAsync("var x = r.[|Value|];");
+
+        await Assert
+            .That(string.Join(",", keys))
+            .IsEqualTo(ResultValueUnsafeAccessCodeFixProvider.TryGetValueKey);
+    }
+
+    [Test]
+    [Arguments("AggregateError", "return null!;")]
+    [Arguments("async Task<AggregateError>", "await Task.Yield();\nreturn null!;")]
+    public async Task EarlyReturn_Not_Offered_For_Error_Derived_Return_Type(
+        string returnType,
+        string tail
+    )
+    {
+        var keys = await GetOfferedKeysAsync(
+            $$"""
+            {{returnType}} M(Result<int> r)
+            {
+                var x = r.[|Value|];
+                {{tail}}
+            }
+            """
+        );
+
+        await Assert
+            .That(keys)
+            .DoesNotContain(ResultValueUnsafeAccessCodeFixProvider.EarlyReturnKey);
+    }
+
+    [Test]
+    [Arguments("var x = flag ? r.[|Value|] : 0;")]
+    [Arguments("if (flag && r.[|Value|] > 0) { }")]
+    [Arguments("for (var i = 0; flag; i += r.[|Value|]) { }")]
+    [Arguments("do { } while (r.[|Value|] > 0);")]
+    public async Task EarlyReturn_Not_Offered_For_Conditional_Access(string statement)
+    {
+        var keys = await GetOfferedKeysAsync(
+            $$"""
+            Result<int> M(Result<int> r, bool flag)
+            {
+                {{statement}}
+                return 0;
+            }
+            """
+        );
+
+        await Assert
+            .That(keys)
+            .DoesNotContain(ResultValueUnsafeAccessCodeFixProvider.EarlyReturnKey);
+    }
+
+    [Test]
+    [Arguments("if (flag)\n{\n    Use(flag ? r.[|Value|] : 0);\n}")]
+    [Arguments("Use(flag ? r.[|Value|] : 0);")]
+    [Arguments("if (flag)\n    Use(r.[|Value|]);")]
+    public async Task EarlyReturn_Anchor_Skips_Conditional_And_Nested_Reads(string earlier)
+    {
+        CodeFixTest test = new()
+        {
+            CodeActionEquivalenceKey = ResultValueUnsafeAccessCodeFixProvider.EarlyReturnKey,
+            TestCode = InClass(
+                $$"""
+                Result<int> M(Result<int> r, bool flag)
+                {
+                {{Indent(earlier)}}
+                    Use(r.[|Value|]);
+                    return 0;
+                }
+                """
+            ),
+            FixedCode = InClass(
+                $$"""
+                Result<int> M(Result<int> r, bool flag)
+                {
+                {{Indent(earlier)}}
+                    if (r.IsFailure)
+                        return r.Error;
+                    Use(r.Value);
+                    return 0;
+                }
+                """
+            ),
+        };
+        // The earlier, unfixable read is still reported after the fix.
+        test.FixedState.MarkupHandling = MarkupMode.Allow;
+
+        await test.RunAsync(CancellationToken.None);
+    }
+
+    [Test]
+    [Arguments("// keep me")]
+    [Arguments("#if DEBUG\nUse(0);\n#endif")]
+    [Arguments("#region Keep\nUse(0);\n#endregion")]
+    public async Task Wrap_Preserves_Leading_Trivia(string leading)
+    {
+        await CodeFixVerifier<
+            ResultValueUnsafeAccessAnalyzer,
+            ResultValueUnsafeAccessCodeFixProvider
+        >.VerifyCodeFixAsync(
+            InClass(
+                $$"""
+                void M(Result<int> r)
+                {
+                {{Indent(leading)}}
+                    Use(r.[|Value|]);
+                }
+                """
+            ),
+            InClass(
+                    $$"""
+                    void M(Result<int> r)
+                    {
+                    {{Indent(leading)}}
+                        if (r.TryGetValue(out var value))
+                        {
+                            Use(value);
+                        }
+                    }
+                    """
+                )
+                // The formatter indents a directive that moves onto the new 'if'.
+                .Replace("\n#endregion", "\n        #endregion"),
+            ResultValueUnsafeAccessCodeFixProvider.TryGetValueKey
+        );
+    }
+
+    [Test]
+    public async Task EarlyReturn_Stays_Outside_Preceding_Conditional_Directive()
+    {
+        await VerifyEarlyReturnAsync(
+            """
+            Result<int> M(Result<int> r)
+            {
+            #if DEBUG
+                Use(0);
+            #endif
+                // keep me
+                return r.[|Value|];
+            }
+            """,
+            """
+            Result<int> M(Result<int> r)
+            {
+            #if DEBUG
+                Use(0);
+            #endif
+                if (r.IsFailure)
+                    return r.Error;
+                // keep me
+                return r.Value;
+            }
+            """
+        );
+    }
+
+    private static Task<IReadOnlyList<string>> GetTopLevelKeysAsync(string statements) =>
+        CodeFixProbe.GetOfferedKeysAsync<
+            ResultValueUnsafeAccessAnalyzer,
+            ResultValueUnsafeAccessCodeFixProvider
+        >($"using LightningArc.Results;\nResult<int> r = Result.Success(1);\n{statements}\n");
+
+    [Test]
     public async Task Value_In_ExpressionBodied_Member_Offers_No_Statement_Fix()
     {
         var keys = await GetOfferedKeysAsync("int M(Result<int> r) => r.[|Value|];");
@@ -677,7 +895,7 @@ public class ResultValueUnsafeAccessTests
             "\n",
             text.ReplaceLineEndings("\n")
                 .Split('\n')
-                .Select(line => line.Length == 0 ? line : "    " + line)
+                .Select(line => line.Length == 0 || line.StartsWith('#') ? line : "    " + line)
         );
 
     private static Task VerifyEarlyReturnAsync(string members, string fixedMembers) =>
@@ -695,6 +913,23 @@ public class ResultValueUnsafeAccessTests
             ResultValueUnsafeAccessAnalyzer,
             ResultValueUnsafeAccessCodeFixProvider
         >(InClass(members));
+
+    private sealed class CodeFixTest
+        : CSharpCodeFixTest<
+            ResultValueUnsafeAccessAnalyzer,
+            ResultValueUnsafeAccessCodeFixProvider,
+            TUnitVerifier
+        >
+    {
+        public CodeFixTest()
+        {
+            ReferenceAssemblies = ReferenceAssemblies.Net.Net100;
+            foreach (var assembly in CodeFixReferences.Assemblies)
+            {
+                TestState.AdditionalReferences.Add(assembly);
+            }
+        }
+    }
 
     // Minimal harness mirroring AnalyzerVerifier<T>.Test but with
     // CompilerDiagnostics.None, so snippets that are intentionally

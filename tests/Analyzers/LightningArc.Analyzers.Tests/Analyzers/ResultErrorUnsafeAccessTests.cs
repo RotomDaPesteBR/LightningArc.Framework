@@ -274,4 +274,105 @@ public class ResultErrorUnsafeAccessTests
 
         await Assert.That(keys).IsEmpty();
     }
+
+    [Test]
+    [Arguments("Register(() => r.[|Error|]);")]
+    [Arguments("Use(Get(out var other) + other.[|Error|].ToString());")]
+    public async Task Wrap_Not_Offered_Across_Deferred_Or_Inner_Scopes(string statement)
+    {
+        var keys = await CodeFixProbe.GetOfferedKeysAsync<
+            ResultErrorUnsafeAccessAnalyzer,
+            ResultErrorUnsafeAccessCodeFixProvider
+        >(
+            $$"""
+            using System;
+            using LightningArc.Results;
+
+            class Program
+            {
+                static void Use(object value) { }
+
+                static void Register(Func<Error> callback) { }
+
+                static int Get(out Result other)
+                {
+                    other = Result.Success();
+                    return 0;
+                }
+
+                void M(Result r)
+                {
+                    {{statement}}
+                }
+            }
+            """
+        );
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    public async Task Wrap_Not_Offered_In_TopLevel_Program_When_Local_Used_Later()
+    {
+        const string code = """
+            using LightningArc.Results;
+
+            Result r = Result.Success();
+            var x = r.[|Error|];
+            System.Console.WriteLine(x);
+            """;
+
+        var keys = await CodeFixProbe.GetOfferedKeysAsync<
+            ResultErrorUnsafeAccessAnalyzer,
+            ResultErrorUnsafeAccessCodeFixProvider
+        >(code);
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    public async Task Wrap_Preserves_Leading_Trivia()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                static void Use(object value) { }
+
+                void M(Result r)
+                {
+                    // keep me
+                    Use(r.[|Error|]);
+                }
+            }
+            """;
+
+        const string fixedCode = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                static void Use(object value) { }
+
+                void M(Result r)
+                {
+                    // keep me
+                    if (r.TryGetError(out var error))
+                    {
+                        Use(error);
+                    }
+                }
+            }
+            """;
+
+        await CodeFixVerifier<
+            ResultErrorUnsafeAccessAnalyzer,
+            ResultErrorUnsafeAccessCodeFixProvider
+        >.VerifyCodeFixAsync(
+            code,
+            fixedCode,
+            ResultErrorUnsafeAccessCodeFixProvider.TryGetErrorKey
+        );
+    }
 }

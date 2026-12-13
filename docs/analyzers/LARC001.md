@@ -32,11 +32,11 @@ if (result.TryGetValue(out var user))
 
 Two actions, offered only when the result compiles. Neither is offered for expression-bodied members.
 
-**Return the error early** (listed first) inserts `if (result.IsFailure) return result.Error;` before the first statement of the block that reads `.Value` unguarded on that receiver, so declarations keep their scope and Fix All adds a single guard. Offered when:
+**Return the error early** (listed first) inserts `if (result.IsFailure) return result.Error;` before the first statement of the block that itself always reads `.Value` unguarded on that receiver, so declarations keep their scope and Fix All adds a single guard. Reads in nested blocks, lambdas, queries or conditional branches never decide where the guard goes. Offered when:
 
 - the receiver is a local or parameter (not a call, property or field);
-- the enclosing method, local function or lambda returns `Result`, `Result<T>` or `Error` (or is `async` and returns `Task<T>`/`ValueTask<T>` of one of those) and is not an iterator;
-- the statement reading `.Value` sits directly in a `{ }` block;
+- the enclosing method, local function or lambda returns exactly `Result`, `Result<T>` or `Error` (or is `async` and returns `Task<T>`/`ValueTask<T>` of one of those; types derived from them, such as `AggregateError`, do not qualify) and is not an iterator;
+- the statement reading `.Value` sits directly in a `{ }` block and always evaluates it (not in a lambda, query or conditionally evaluated expression);
 - the receiver is neither declared nor written between the insertion point and that statement.
 
 **Use TryGetValue instead** wraps the statement in `if (result.TryGetValue(out var value)) { ... }`. The variable is named `value`, or `value2`, `value3`… if that name is taken. Offered for expression statements and local declarations only, and withheld when:
@@ -44,7 +44,12 @@ Two actions, offered only when the result compiles. Neither is offered for expre
 - a variable declared by the statement is used later;
 - a variable assigned by the statement would be left unassigned;
 - the statement is a `using` declaration, or sits before an `else`;
+- `.Value` is read inside a lambda, anonymous method, local function or query within the statement;
+- the receiver is declared by the statement itself (for example an `out var`);
 - `.Value` is only conditionally evaluated: in a `?:` branch, on the right of `&&`, `||`, `??` or `??=`, after `?.`, or in a `switch` expression arm.
+In top-level programs, a variable used by any later top-level statement counts as used later.
+
+Comments and directives above the statement move above the new `if`.
 
 Limitations: the wrap skips the whole statement on failure, where the original threw. Fix All applies the fixes one at a time, so wraps in the same block get distinct variable names.
 

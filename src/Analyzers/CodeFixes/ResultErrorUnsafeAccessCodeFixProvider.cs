@@ -140,8 +140,9 @@ public class ResultErrorUnsafeAccessCodeFixProvider : CodeFixProvider
 
         IfStatementSyntax ifStatement = IfStatement(
                 tryGetErrorInvocation,
-                Block(rewritten.WithLeadingTrivia(Space))
+                Block(rewritten.WithoutLeadingTrivia())
             )
+            .WithLeadingTrivia(statement.GetLeadingTrivia())
             .WithAdditionalAnnotations(Formatter.Annotation);
 
         SyntaxNode newRoot = root.ReplaceNode(statement, ifStatement);

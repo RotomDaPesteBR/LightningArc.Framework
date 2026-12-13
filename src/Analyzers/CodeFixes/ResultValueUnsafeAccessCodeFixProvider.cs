@@ -134,8 +134,8 @@ public class ResultValueUnsafeAccessCodeFixProvider : CodeFixProvider
 
     /// <summary>
     /// Returns the statement the early return goes before, or null when the action must not be
-    /// offered. The anchor is the first statement of the block with an unguarded access on the
-    /// same receiver, so every diagnostic on that receiver produces the identical edit.
+    /// offered. The anchor is the first statement of the block that itself always reads the
+    /// same receiver unguarded, so the guard never returns where the original did not throw.
     /// </summary>
     private static StatementSyntax? FindEarlyReturnAnchor(
         MemberAccessExpressionSyntax memberAccess,
@@ -151,13 +151,8 @@ public class ResultValueUnsafeAccessCodeFixProvider : CodeFixProvider
             || statement.Parent is not BlockSyntax block
             // In Fix All, an earlier guard may already cover this access.
             || !IsUnguardedValueAccess(memberAccess, symbol, model, cancellationToken)
-            // A lambda or local function between the access and the statement has its own
-            // return type, and the guard would land outside of it.
-            || statement is LocalFunctionStatementSyntax
-            || memberAccess
-                .Ancestors()
-                .TakeWhile(a => a != statement)
-                .Any(ResultReturnContext.IsFunctionBoundary)
+            // A guard must not return on paths that never read the access.
+            || !WrapSafety.IsDirectlyEvaluated(memberAccess, statement)
             || !ResultReturnContext.CanReturnError(
                 memberAccess,
                 model,
@@ -172,7 +167,10 @@ public class ResultValueUnsafeAccessCodeFixProvider : CodeFixProvider
             s == statement
             || s.DescendantNodes()
                 .OfType<MemberAccessExpressionSyntax>()
-                .Any(a => IsUnguardedValueAccess(a, symbol, model, cancellationToken))
+                .Any(a =>
+                    WrapSafety.IsDirectlyEvaluated(a, s)
+                    && IsUnguardedValueAccess(a, symbol, model, cancellationToken)
+                )
         );
 
         // The receiver must already hold, at the anchor, the value the access reads. This also
@@ -228,7 +226,21 @@ public class ResultValueUnsafeAccessCodeFixProvider : CodeFixProvider
             .WithTrailingTrivia(FixerSyntax.DocumentEndOfLine(root))
             .WithAdditionalAnnotations(Formatter.Annotation);
 
-        return document.WithSyntaxRoot(root.InsertNodesBefore(anchor, [guard]));
+        // Directives stay above the guard, which would otherwise land inside a conditional
+        // region closed just before the anchor. Comments stay with the anchor.
+        SyntaxTriviaList leading = anchor.GetLeadingTrivia();
+        int split = leading.ToList().FindLastIndex(trivia => trivia.IsDirective) + 1;
+
+        return document.WithSyntaxRoot(
+            root.ReplaceNode(
+                anchor,
+                new SyntaxNode[]
+                {
+                    guard.WithLeadingTrivia(leading.Take(split)),
+                    anchor.WithLeadingTrivia(leading.Skip(split)),
+                }
+            )
+        );
     }
 
     private static Document Wrap(
@@ -269,8 +281,9 @@ public class ResultValueUnsafeAccessCodeFixProvider : CodeFixProvider
 
         IfStatementSyntax ifStatement = IfStatement(
                 tryGetValueInvocation,
-                Block(rewritten.WithLeadingTrivia(Space))
+                Block(rewritten.WithoutLeadingTrivia())
             )
+            .WithLeadingTrivia(statement.GetLeadingTrivia())
             .WithAdditionalAnnotations(Formatter.Annotation);
 
         SyntaxNode newRoot = root.ReplaceNode(statement, ifStatement);

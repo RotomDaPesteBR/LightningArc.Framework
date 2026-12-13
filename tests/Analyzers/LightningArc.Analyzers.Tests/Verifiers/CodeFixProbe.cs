@@ -4,6 +4,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Testing;
 using Microsoft.CodeAnalysis.Text;
@@ -37,12 +38,20 @@ public static class CodeFixProbe
                 CancellationToken.None
             );
 
+        // Top-level statements only compile in an application.
+        OutputKind outputKind = CSharpSyntaxTree
+            .ParseText(code)
+            .GetRoot()
+            .ChildNodes()
+            .OfType<GlobalStatementSyntax>()
+            .Any()
+            ? OutputKind.ConsoleApplication
+            : OutputKind.DynamicallyLinkedLibrary;
+
         using AdhocWorkspace workspace = new();
         Project project = workspace
             .AddProject("Probe", LanguageNames.CSharp)
-            .WithCompilationOptions(
-                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
-            )
+            .WithCompilationOptions(new CSharpCompilationOptions(outputKind))
             .AddMetadataReferences(frameworkReferences)
             .AddMetadataReferences(
                 CodeFixReferences

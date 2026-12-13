@@ -51,7 +51,13 @@ internal static class ResultReturnContext
             returnType = task.TypeArguments[0];
         }
 
-        return recognizer.IsResultType(returnType) || recognizer.IsErrorType(returnType);
+        // Exact types only: an 'Error' does not convert to a type derived from 'Error' or 'Result'.
+        return SymbolEqualityComparer.Default.Equals(returnType, recognizer.ErrorType)
+            || SymbolEqualityComparer.Default.Equals(returnType, recognizer.ResultType)
+            || SymbolEqualityComparer.Default.Equals(
+                returnType.OriginalDefinition,
+                model.Compilation.GetTypeByMetadataName("LightningArc.Results.Result`1")
+            );
     }
 
     /// <summary>
