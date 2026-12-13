@@ -198,7 +198,7 @@ public class MinimalApiResultMappingCodeFixProvider : CodeFixProvider
     private static bool CanImportMapping(Compilation compilation, SyntaxNode root) =>
         compilation.GetTypeByMetadataName(_extensionsNamespace + ".ResultExtensions") != null
         && root is CompilationUnitSyntax unit
-        && UsingDirectives.AddIfMissing(unit, _extensionsNamespace, LineFeed) != unit;
+        && !UsingDirectives.Exists(unit, _extensionsNamespace);
 
     private static SyntaxNode? OwningFunction(ReturnStatementSyntax r) =>
         r.Ancestors().FirstOrDefault(a =>
