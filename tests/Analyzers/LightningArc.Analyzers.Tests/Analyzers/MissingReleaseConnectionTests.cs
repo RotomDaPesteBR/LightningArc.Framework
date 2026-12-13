@@ -419,4 +419,57 @@ public class MissingReleaseConnectionTests
 
         await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
     }
+
+    [Test]
+    public async Task GetConnectionAsync_ForwardedViaReturnAwaitConfigured_NoDiagnostic()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class MyRepository() : RepositoryBase(null!)
+            {
+                public async Task<DbConnection> ForwardAsync()
+                {
+                    return await GetConnectionAsync().ConfigureAwait(false);
+                }
+            }
+            """;
+
+        await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
+    }
+
+    [Test]
+    public async Task GetConnectionAsync_ForwardedViaArrowAwaitConfigured_NoDiagnostic()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class MyRepository() : RepositoryBase(null!)
+            {
+                public async Task<DbConnection> ForwardAsync() =>
+                    await GetConnectionAsync().ConfigureAwait(false);
+            }
+            """;
+
+        await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
+    }
+
+    [Test]
+    public async Task GetConnectionAsync_ForwardedViaLocalAwaitConfigured_NoDiagnostic()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class MyRepository() : RepositoryBase(null!)
+            {
+                public async Task<DbConnection> ForwardAsync()
+                {
+                    var c = await GetConnectionAsync().ConfigureAwait(false);
+                    return c;
+                }
+            }
+            """;
+
+        await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
+    }
 }

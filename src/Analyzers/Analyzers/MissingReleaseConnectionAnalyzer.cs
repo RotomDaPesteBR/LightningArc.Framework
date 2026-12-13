@@ -162,19 +162,13 @@ public class MissingReleaseConnectionAnalyzer : DiagnosticAnalyzer
     }
 
     /// <summary>
-    /// Gets the local that receives the result of <paramref name="invocation"/>: true when the
-    /// invocation, optionally under <c>await</c> (with or without <c>ConfigureAwait</c>), is the
-    /// initializer of a local declarator or the right-hand side of a simple assignment to a local.
+    /// Returns the expression that yields <paramref name="invocation"/>'s result: the enclosing
+    /// <c>await x</c> or <c>await x.ConfigureAwait(...)</c>, or the invocation itself.
     /// </summary>
-    internal static bool TryGetAcquiredLocal(
-        InvocationExpressionSyntax invocation,
-        SemanticModel model,
-        out ILocalSymbol local
-    )
+    private static ExpressionSyntax UnwrapAwait(InvocationExpressionSyntax invocation)
     {
         ExpressionSyntax value = invocation;
 
-        // `await GetConnectionAsync().ConfigureAwait(false)`
         if (
             value.Parent is MemberAccessExpressionSyntax
             {
@@ -186,10 +180,21 @@ public class MissingReleaseConnectionAnalyzer : DiagnosticAnalyzer
             value = configured;
         }
 
-        if (value.Parent is AwaitExpressionSyntax awaitExpression)
-        {
-            value = awaitExpression;
-        }
+        return value.Parent is AwaitExpressionSyntax awaitExpression ? awaitExpression : value;
+    }
+
+    /// <summary>
+    /// Gets the local that receives the result of <paramref name="invocation"/>: true when the
+    /// invocation, optionally under <c>await</c> (with or without <c>ConfigureAwait</c>), is the
+    /// initializer of a local declarator or the right-hand side of a simple assignment to a local.
+    /// </summary>
+    internal static bool TryGetAcquiredLocal(
+        InvocationExpressionSyntax invocation,
+        SemanticModel model,
+        out ILocalSymbol local
+    )
+    {
+        ExpressionSyntax value = UnwrapAwait(invocation);
 
         ISymbol? target = value.Parent switch
         {
@@ -208,19 +213,14 @@ public class MissingReleaseConnectionAnalyzer : DiagnosticAnalyzer
     /// <summary>
     /// True when <paramref name="invocation"/>'s result flows directly into a <c>return</c>
     /// (either <c>return GetConnection(...);</c> or an arrow-expression body
-    /// <c>=&gt; GetConnection(...);</c>), optionally through an <c>await</c>. In this shape the
+    /// <c>=&gt; GetConnection(...);</c>), optionally through an <c>await</c> (with or without
+    /// <c>ConfigureAwait</c>). In this shape the
     /// enclosing method is forwarding the connection to its own caller, not acquiring one it
     /// intends to use and release itself.
     /// </summary>
     private static bool IsDirectlyReturned(InvocationExpressionSyntax invocation)
     {
-        SyntaxNode? parent = invocation.Parent;
-
-        // Unwrap `return await GetConnectionAsync(...);` / `=> await GetConnectionAsync(...);`
-        if (parent is AwaitExpressionSyntax awaitExpression)
-        {
-            parent = awaitExpression.Parent;
-        }
+        SyntaxNode? parent = UnwrapAwait(invocation).Parent;
 
         return parent is ReturnStatementSyntax or ArrowExpressionClauseSyntax;
     }
@@ -229,7 +229,8 @@ public class MissingReleaseConnectionAnalyzer : DiagnosticAnalyzer
     /// True when <paramref name="invocation"/>'s result is stored in a local that is declared in
     /// <paramref name="method"/>, returned exactly once (<c>return c;</c>), and never otherwise
     /// used — i.e. the local-mediated shape <c>var c = GetConnection(...); return c;</c>. The
-    /// initializer may be awaited (<c>var c = await GetConnectionAsync(...);</c>).
+    /// initializer may be awaited (<c>var c = await GetConnectionAsync(...);</c>), with or without
+    /// <c>ConfigureAwait</c>.
     /// </summary>
     private static bool IsLocalForward(
         InvocationExpressionSyntax invocation,
@@ -237,15 +238,7 @@ public class MissingReleaseConnectionAnalyzer : DiagnosticAnalyzer
         SemanticModel semanticModel
     )
     {
-        SyntaxNode? initializer = invocation;
-
-        // Unwrap `var c = await GetConnectionAsync(...);`
-        if (initializer.Parent is AwaitExpressionSyntax awaitExpression)
-        {
-            initializer = awaitExpression;
-        }
-
-        if (initializer.Parent is not EqualsValueClauseSyntax equalsClause)
+        if (UnwrapAwait(invocation).Parent is not EqualsValueClauseSyntax equalsClause)
         {
             return false;
         }
