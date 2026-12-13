@@ -67,12 +67,24 @@ public class RedundantResultTryCatchCodeFixProvider : CodeFixProvider
 
     /// <summary>
     /// Whether the try block's statements can replace the try statement without changing what
-    /// any name means.
+    /// any name means or how long a resource lives.
     /// </summary>
     private static bool CanSplice(TryStatementSyntax tryStatement)
     {
         // An embedded statement (e.g. under an if without braces) has room for one statement only.
         if (tryStatement.Parent is not BlockSyntax parentBlock)
+        {
+            return false;
+        }
+
+        // A using declaration disposes at the end of its scope: spliced into the parent block,
+        // the resource would stay alive across the statements that follow the try.
+        if (
+            parentBlock.Statements.Last() != tryStatement
+            && tryStatement.Block.Statements.Any(statement =>
+                statement is LocalDeclarationStatementSyntax local && local.UsingKeyword != default
+            )
+        )
         {
             return false;
         }

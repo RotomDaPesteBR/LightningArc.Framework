@@ -32,6 +32,7 @@ Removes the try/catch and splices the `try` body statements in order, preserving
 The fix is not offered (the warning stays) when splicing would break or change the code:
 
 - the `try` is not a direct child of a block (e.g. `if (flag) try { … }`, a `case` section, or a top-level statement);
+- the `try` body has a `using` (or `await using`) declaration and statements follow the `try` in the same block: the resource would live until the end of that block;
 - a name the `try` body declares in its own scope (local, `out var`, pattern variable, `foreach` variable, local function) is also declared elsewhere in the enclosing block, or used there to mean something else (such as a field).
 
 ## Suppression

@@ -365,7 +365,9 @@ public class RedundantResultTryCatchTests
                         return Error.Application.Internal();
                     }
 
-                    var x = 2;
+                    {
+                        int x = 2;
+                    }
                 }
 
                 Result Foo(int value) => Result.Success();
@@ -489,6 +491,127 @@ public class RedundantResultTryCatchTests
                 }
 
                 Result Foo(int value) => Result.Success();
+            }
+            """;
+
+        await CodeFixVerifier<
+            RedundantResultTryCatchAnalyzer,
+            RedundantResultTryCatchCodeFixProvider
+        >.VerifyCodeFixAsync(code, fixedCode);
+    }
+
+    [Test]
+    public async Task Fix_Not_Offered_When_Using_Declaration_Would_Outlive_The_Try()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                Result Main()
+                {
+                    [|try|]
+                    {
+                        using var tx = Begin();
+                        Write(tx);
+                    }
+                    catch (Exception)
+                    {
+                        return Error.Application.Internal();
+                    }
+
+                    Notify();
+                    return Result.Success();
+                }
+
+                IDisposable Begin() => null!;
+
+                void Write(IDisposable tx) { }
+
+                void Notify() { }
+            }
+            """;
+
+        await AssertNoFixOfferedAsync(code);
+    }
+
+    [Test]
+    public async Task Fix_Not_Offered_When_Await_Using_Declaration_Would_Outlive_The_Try()
+    {
+        const string code = $$"""
+            {{Usings}}
+            using System.Threading.Tasks;
+
+            class Program
+            {
+                async Task<Result> Main()
+                {
+                    [|try|]
+                    {
+                        await using var tx = Begin();
+                        Write(tx);
+                    }
+                    catch (Exception)
+                    {
+                        return Error.Application.Internal();
+                    }
+
+                    Notify();
+                    return Result.Success();
+                }
+
+                IAsyncDisposable Begin() => null!;
+
+                void Write(IAsyncDisposable tx) { }
+
+                void Notify() { }
+            }
+            """;
+
+        await AssertNoFixOfferedAsync(code);
+    }
+
+    [Test]
+    public async Task CodeFix_Should_Splice_Using_Declaration_When_Try_Is_Last()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                Result Main()
+                {
+                    [|try|]
+                    {
+                        using var tx = Begin();
+                        return Write(tx);
+                    }
+                    catch (Exception)
+                    {
+                        return Error.Application.Internal();
+                    }
+                }
+
+                IDisposable Begin() => null!;
+
+                Result Write(IDisposable tx) => Result.Success();
+            }
+            """;
+
+        const string fixedCode = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                Result Main()
+                {
+                    using var tx = Begin();
+                    return Write(tx);
+                }
+
+                IDisposable Begin() => null!;
+
+                Result Write(IDisposable tx) => Result.Success();
             }
             """;
 
