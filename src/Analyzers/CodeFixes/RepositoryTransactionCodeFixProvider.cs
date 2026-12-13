@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Composition;
 using System.Linq;
@@ -6,7 +7,6 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Text;
 
 namespace LightningArc.Analyzers.CodeFixes;
 
@@ -24,8 +24,9 @@ public class RepositoryTransactionCodeFixProvider : CodeFixProvider
     public sealed override ImmutableArray<string> FixableDiagnosticIds =>
         [RepositoryTransactionAnalyzer.DiagnosticId];
 
+    // Not BatchFixer: the calls of a document are changed, and verified, together.
     public sealed override FixAllProvider GetFixAllProvider() =>
-        WellKnownFixAllProviders.BatchFixer;
+        FixAllProvider.Create(FixDocumentAsync, SequentialFixAll.Scopes);
 
     public sealed override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
@@ -37,15 +38,7 @@ public class RepositoryTransactionCodeFixProvider : CodeFixProvider
             return;
         }
 
-        // Diagnostic location is the whole invocation's span here, same as LARC040 — FindNode
-        // resolves directly to the InvocationExpressionSyntax.
-        TextSpan diagnosticSpan = context.Diagnostics[0].Location.SourceSpan;
-        SyntaxNode? node = root.FindNode(diagnosticSpan, getInnermostNodeForTie: true);
-
-        InvocationExpressionSyntax? invocation =
-            node as InvocationExpressionSyntax
-            ?? node?.AncestorsAndSelf().OfType<InvocationExpressionSyntax>().FirstOrDefault();
-
+        InvocationExpressionSyntax? invocation = FindInvocation(root, context.Diagnostics[0]);
         if (invocation == null)
         {
             return;
@@ -67,5 +60,46 @@ public class RepositoryTransactionCodeFixProvider : CodeFixProvider
             ),
             context.Diagnostics[0]
         );
+    }
+
+    private static InvocationExpressionSyntax? FindInvocation(
+        SyntaxNode root,
+        Diagnostic diagnostic
+    )
+    {
+        // Diagnostic location is the whole invocation's span here, same as LARC040 — FindNode
+        // resolves directly to the InvocationExpressionSyntax.
+        SyntaxNode node = root.FindNode(
+            diagnostic.Location.SourceSpan,
+            getInnermostNodeForTie: true
+        );
+
+        return node as InvocationExpressionSyntax
+            ?? node.AncestorsAndSelf().OfType<InvocationExpressionSyntax>().FirstOrDefault();
+    }
+
+    private static async Task<Document?> FixDocumentAsync(
+        FixAllContext context,
+        Document document,
+        ImmutableArray<Diagnostic> diagnostics
+    )
+    {
+        SyntaxNode? root = await document
+            .GetSyntaxRootAsync(context.CancellationToken)
+            .ConfigureAwait(false);
+        if (root == null)
+        {
+            return document;
+        }
+
+        IEnumerable<InvocationExpressionSyntax> invocations = diagnostics
+            .Select(diagnostic => FindInvocation(root, diagnostic))
+            .OfType<InvocationExpressionSyntax>()
+            .Distinct();
+
+        return await TransactionPassing
+                .TryPassTransactionAsync(document, invocations, context.CancellationToken)
+                .ConfigureAwait(false)
+            ?? document;
     }
 }

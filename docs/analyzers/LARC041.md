@@ -32,6 +32,8 @@ The fix is not offered when the result would not compile or would change meaning
 
 A connection received as a parameter is assumed to be the repository's, as is one returned by any other method. Check where those come from before applying the fix.
 
+**Fix All** works on the containing member, containing type, document, project or solution, with the same conditions.
+
 ## Suppression
 
 ```csharp

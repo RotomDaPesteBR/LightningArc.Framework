@@ -1,6 +1,7 @@
 using LightningArc.Analyzers;
 using LightningArc.Analyzers.CodeFixes;
 using LightningArc.Analyzers.Tests.Verifiers;
+using Microsoft.CodeAnalysis.CodeFixes;
 using TUnit.Core;
 
 namespace LightningArc.Analyzers.Tests.Analyzers;
@@ -546,5 +547,57 @@ public class ResultDiscardedTests
         >(Fixture("    void M() { Func<int, Task> f = async _ => { await DoAsync(); }; }"));
 
         await Assert.That(string.Join(",", keys)).IsEqualTo(string.Empty);
+    }
+
+    [Test]
+    [Arguments(FixAllScope.ContainingMember, ResultDiscardedCodeFixProvider.PropagateKey, "First", "IsFailure", 2)]
+    [Arguments(FixAllScope.ContainingType, ResultDiscardedCodeFixProvider.PropagateKey, "First,Second", "IsFailure", 3)]
+    [Arguments(FixAllScope.ContainingMember, nameof(ResultDiscardedCodeFixProvider), "First", "_ = ", 2)]
+    [Arguments(FixAllScope.ContainingType, nameof(ResultDiscardedCodeFixProvider), "First,Second", "_ = ", 3)]
+    public async Task FixAll_Stays_In_The_Containing_Scope(
+        FixAllScope scope,
+        string key,
+        string changed,
+        string marker,
+        int fixes
+    )
+    {
+        string source = Fixture(
+            """
+                Result First()
+                {
+                    [|Do()|];
+                    [|Do()|];
+                    return Result.Success();
+                }
+
+                Result Second()
+                {
+                    [|Do()|];
+                    return Result.Success();
+                }
+            }
+
+            class Other
+            {
+                Result Do() => Result.Success();
+
+                Result Third()
+                {
+                    [|Do()|];
+                    return Result.Success();
+                }
+            """
+        );
+
+        string fixedCode = (
+            await CodeFixProbe.ApplyFixAllAsync<
+                ResultDiscardedAnalyzer,
+                ResultDiscardedCodeFixProvider
+            >(source, key, scope)
+        )!;
+
+        await Assert.That(CodeFixProbe.ChangedMethods(source, fixedCode)).IsEqualTo(changed);
+        await Assert.That(fixedCode.Split(marker).Length - 1).IsEqualTo(fixes);
     }
 }

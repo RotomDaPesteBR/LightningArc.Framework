@@ -1123,4 +1123,46 @@ public class ResultValueUnsafeAccessTests
             .That(keys.Contains(ResultValueUnsafeAccessCodeFixProvider.EarlyReturnKey))
             .IsFalse();
     }
+
+    [Test]
+    [Arguments(FixAllScope.ContainingMember, "First", 2)]
+    [Arguments(FixAllScope.ContainingType, "First,Second", 3)]
+    public async Task EarlyReturn_FixAll_Stays_In_The_Containing_Scope(
+        FixAllScope scope,
+        string changed,
+        int guards
+    )
+    {
+        string source = InClass(
+            """
+            Result<int> First(Result<int> a, Result<int> b)
+            {
+                return a.[|Value|] + b.[|Value|];
+            }
+
+            Result<int> Second(Result<int> c)
+            {
+                return c.[|Value|];
+            }
+            }
+
+            class Other
+            {
+            Result<int> Third(Result<int> d)
+            {
+                return d.[|Value|];
+            }
+            """
+        );
+
+        string fixedCode = (
+            await CodeFixProbe.ApplyFixAllAsync<
+                ResultValueUnsafeAccessAnalyzer,
+                ResultValueUnsafeAccessCodeFixProvider
+            >(source, ResultValueUnsafeAccessCodeFixProvider.EarlyReturnKey, scope)
+        )!;
+
+        await Assert.That(CodeFixProbe.ChangedMethods(source, fixedCode)).IsEqualTo(changed);
+        await Assert.That(fixedCode.Split(".IsFailure").Length - 1).IsEqualTo(guards);
+    }
 }

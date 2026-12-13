@@ -1,6 +1,7 @@
 using LightningArc.Analyzers;
 using LightningArc.Analyzers.CodeFixes;
 using LightningArc.Analyzers.Tests.Verifiers;
+using Microsoft.CodeAnalysis.CodeFixes;
 using TUnit.Core;
 
 namespace LightningArc.Analyzers.Tests.Analyzers;
@@ -442,5 +443,55 @@ public class ResultErrorUnsafeAccessTests
         >(code);
 
         await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    [Arguments(FixAllScope.ContainingMember, "First", 2)]
+    [Arguments(FixAllScope.ContainingType, "First,Second", 3)]
+    public async Task Wrap_FixAll_Stays_In_The_Containing_Scope(
+        FixAllScope scope,
+        string changed,
+        int wraps
+    )
+    {
+        const string source = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                static void Use(object value) { }
+
+                void First(Result a, Result b)
+                {
+                    Use(a.[|Error|]);
+                    Use(b.[|Error|]);
+                }
+
+                void Second(Result c)
+                {
+                    Use(c.[|Error|]);
+                }
+            }
+
+            class Other
+            {
+                static void Use(object value) { }
+
+                void Third(Result d)
+                {
+                    Use(d.[|Error|]);
+                }
+            }
+            """;
+
+        string fixedCode = (
+            await CodeFixProbe.ApplyFixAllAsync<
+                ResultErrorUnsafeAccessAnalyzer,
+                ResultErrorUnsafeAccessCodeFixProvider
+            >(source, ResultErrorUnsafeAccessCodeFixProvider.TryGetErrorKey, scope)
+        )!;
+
+        await Assert.That(CodeFixProbe.ChangedMethods(source, fixedCode)).IsEqualTo(changed);
+        await Assert.That(fixedCode.Split(".TryGetError(").Length - 1).IsEqualTo(wraps);
     }
 }

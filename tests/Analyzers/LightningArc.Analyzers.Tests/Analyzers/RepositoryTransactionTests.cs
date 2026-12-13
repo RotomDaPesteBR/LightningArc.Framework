@@ -1,6 +1,7 @@
 using LightningArc.Analyzers;
 using LightningArc.Analyzers.CodeFixes;
 using LightningArc.Analyzers.Tests.Verifiers;
+using Microsoft.CodeAnalysis.CodeFixes;
 using TUnit.Core;
 
 namespace LightningArc.Analyzers.Tests.Analyzers;
@@ -342,5 +343,42 @@ public class RepositoryTransactionTests
         );
 
         await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    [Arguments(FixAllScope.ContainingMember, "First", 2)]
+    [Arguments(FixAllScope.ContainingType, "First,Second", 3)]
+    [Arguments(FixAllScope.Document, "First,Second,Third", 4)]
+    public async Task FixAll_Stays_In_The_Scope_With_Nested_Calls(
+        FixAllScope scope,
+        string changed,
+        int arguments
+    )
+    {
+        string source = Repository(
+            TypeMatchedStub,
+            """
+            public async Task First(IDbConnection conn) { await [|conn.QueryAsync([|conn.QueryAsync("SELECT 1")|].ToString()!)|]; }
+
+                public async Task Second(IDbConnection conn) { await [|conn.QueryAsync("SELECT 2")|]; }
+            }
+
+            public class Other : RepositoryBase
+            {
+                public Other(DbConnection conn, DbTransaction trans) : base(conn, trans) {}
+
+                public async Task Third(IDbConnection conn) { await [|conn.QueryAsync("SELECT 3")|]; }
+            """
+        );
+
+        string fixedCode = (
+            await CodeFixProbe.ApplyFixAllAsync<
+                RepositoryTransactionAnalyzer,
+                RepositoryTransactionCodeFixProvider
+            >(source, nameof(RepositoryTransactionCodeFixProvider), scope)
+        )!;
+
+        await Assert.That(CodeFixProbe.ChangedMethods(source, fixedCode)).IsEqualTo(changed);
+        await Assert.That(fixedCode.Split("tx: Transaction").Length - 1).IsEqualTo(arguments);
     }
 }

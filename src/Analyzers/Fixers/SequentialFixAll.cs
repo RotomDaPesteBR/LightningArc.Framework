@@ -16,6 +16,19 @@ namespace LightningArc.Analyzers.CodeFixes;
 internal static class SequentialFixAll
 {
     /// <summary>
+    /// The scopes of the Fix All providers: the default ones plus the containing member and
+    /// type.
+    /// </summary>
+    public static ImmutableArray<FixAllScope> Scopes { get; } =
+    [
+        FixAllScope.Document,
+        FixAllScope.Project,
+        FixAllScope.Solution,
+        FixAllScope.ContainingMember,
+        FixAllScope.ContainingType,
+    ];
+
+    /// <summary>
     /// Applies the fix selected by <paramref name="equivalenceKey"/> to one access, or returns
     /// null when it no longer applies.
     /// </summary>
@@ -54,7 +67,8 @@ internal static class SequentialFixAll
         FixAllProvider.Create(
             async (context, document, diagnostics) =>
                 await FixDocumentAsync(context, document, diagnostics, find, apply)
-                    .ConfigureAwait(false)
+                    .ConfigureAwait(false),
+            Scopes
         );
 
     /// <summary>

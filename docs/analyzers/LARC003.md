@@ -45,6 +45,8 @@ The local is named `result`, or `result2`, `result3`… when the name is taken. 
 
 **Discard the return value** inserts an explicit discard: `await SaveUserAsync(user);` becomes `_ = await SaveUserAsync(user);`.
 
+**Fix All** works for both actions, on the containing member, containing type, document, project or solution.
+
 ## Suppression
 
 ```csharp

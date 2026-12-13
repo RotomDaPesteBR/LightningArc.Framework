@@ -118,6 +118,32 @@ public static class CodeFixProbe
         return text.ToString().ReplaceLineEndings("\n");
     }
 
+    /// <summary>
+    /// The names of the methods of <paramref name="source"/> whose text differs in
+    /// <paramref name="fixedCode"/>, comma separated, in declaration order.
+    /// </summary>
+    /// <param name="source">The source, optionally containing test markup.</param>
+    /// <param name="fixedCode">The source after the fix, with the same methods.</param>
+    public static string ChangedMethods(string source, string fixedCode)
+    {
+        TestFileMarkupParser.GetSpans(source, out string code, out ImmutableArray<TextSpan> _);
+
+        static IEnumerable<MethodDeclarationSyntax> Methods(string text) =>
+            CSharpSyntaxTree
+                .ParseText(text.ReplaceLineEndings("\n"))
+                .GetRoot()
+                .DescendantNodes()
+                .OfType<MethodDeclarationSyntax>();
+
+        return string.Join(
+            ",",
+            Methods(code)
+                .Zip(Methods(fixedCode))
+                .Where(pair => pair.First.ToString() != pair.Second.ToString())
+                .Select(pair => pair.First.Identifier.ValueText)
+        );
+    }
+
     private static async Task<(Document, ImmutableArray<Diagnostic>)> AnalyzeAsync<TAnalyzer>(
         AdhocWorkspace workspace,
         string source,
