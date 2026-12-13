@@ -86,6 +86,17 @@ public class ValueObjectRecordTypeCodeFixProvider : CodeFixProvider
             return;
         }
 
+        // Only this declaration is rewritten, so other partial parts would still say
+        // `class` (CS0261), and a derived class cannot inherit from a record (CS8865).
+        if (
+            symbol.DeclaringSyntaxReferences.Length > 1
+            || await HasDerivedClassAsync(semanticModel!.Compilation, symbol, context.CancellationToken)
+                .ConfigureAwait(false)
+        )
+        {
+            return;
+        }
+
         context.RegisterCodeFix(
             CodeAction.Create(
                 title: "Convert to record",
@@ -94,6 +105,43 @@ public class ValueObjectRecordTypeCodeFixProvider : CodeFixProvider
             ),
             diagnostic
         );
+    }
+
+    /// <summary>
+    /// True when a class declared in <paramref name="compilation"/> derives directly from
+    /// <paramref name="baseClass"/>. Projects that reference this one are not searched.
+    /// </summary>
+    private static async Task<bool> HasDerivedClassAsync(
+        Compilation compilation,
+        INamedTypeSymbol baseClass,
+        CancellationToken cancellationToken
+    )
+    {
+        foreach (SyntaxTree tree in compilation.SyntaxTrees)
+        {
+            SyntaxNode root = await tree.GetRootAsync(cancellationToken).ConfigureAwait(false);
+            SemanticModel model = compilation.GetSemanticModel(tree);
+
+            foreach (var candidate in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (
+                    candidate.BaseList != null
+                    && SymbolEqualityComparer.Default.Equals(
+                        model
+                            .GetDeclaredSymbol(candidate, cancellationToken)
+                            ?.BaseType?.OriginalDefinition,
+                        baseClass
+                    )
+                )
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

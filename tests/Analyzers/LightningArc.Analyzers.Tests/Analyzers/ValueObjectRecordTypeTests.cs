@@ -95,6 +95,50 @@ public class ValueObjectRecordTypeTests
     }
 
     [Test]
+    public async Task Fix_Not_Offered_When_Class_Is_Partial_With_Other_Parts()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            public partial class [|MyValueObject|] : IValueObject<string>
+            {
+                public string Value => "x";
+            }
+
+            public partial class MyValueObject { }
+            """;
+
+        IReadOnlyList<string> keys = await CodeFixProbe.GetOfferedKeysAsync<
+            ValueObjectRecordTypeAnalyzer,
+            ValueObjectRecordTypeCodeFixProvider
+        >(code);
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    public async Task Fix_Not_Offered_When_Class_Has_Derived_Class()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            public class [|MyValueObject|] : IValueObject<string>
+            {
+                public string Value => "x";
+            }
+
+            public class Derived : MyValueObject { }
+            """;
+
+        IReadOnlyList<string> keys = await CodeFixProbe.GetOfferedKeysAsync<
+            ValueObjectRecordTypeAnalyzer,
+            ValueObjectRecordTypeCodeFixProvider
+        >(code);
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
     public async Task CodeFix_With_Diagnostic_Outside_Any_Class_Offers_No_Fix_Without_Throwing()
     {
         // Regression pin (renumbering fix): the provider looked up the enclosing
