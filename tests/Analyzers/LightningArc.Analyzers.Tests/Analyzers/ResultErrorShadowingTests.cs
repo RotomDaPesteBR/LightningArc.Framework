@@ -687,6 +687,104 @@ public class ResultErrorShadowingTests
         );
     }
 
+    [Test]
+    [Arguments("r = Retry();")]
+    [Arguments("Refresh(out r);")]
+    [Arguments("Touch(ref r);")]
+    [Arguments("(r, _) = (Retry(), 1);")]
+    [Arguments("other.Last = Retry();", "other.Last")]
+    [Arguments("other = new Holder();", "other.Last")]
+    [Arguments("Refresh(out other.Inner.Last);", "other.Inner.Last")]
+    [Arguments("other.Inner = new Holder();", "other.Inner.Last")]
+    public async Task Fix_Is_Withheld_When_Guard_Receiver_Is_Written_Before_Return(
+        string write,
+        string receiver = "r"
+    )
+    {
+        string source = WriteSource(
+            receiver,
+            $$"""
+                        {{write}}
+                        return Error.Application.Internal();
+            """
+        );
+
+        await Assert.That(await GetOfferedKeysAsync(source)).IsEmpty();
+    }
+
+    [Test]
+    public async Task Fix_Is_Withheld_When_Guard_Receiver_Is_Written_In_A_Loop_Around_The_Return()
+    {
+        // The write follows the return in the text but precedes it on the next iteration.
+        string source = WriteSource(
+            "r",
+            """
+                        for (int i = 0; i < 2; i++)
+                        {
+                            if (i == 1)
+                                return Error.Application.Internal();
+                            r = Retry();
+                        }
+            """
+        );
+
+        await Assert.That(await GetOfferedKeysAsync(source)).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("var copy = r;", "")]
+    [Arguments("Read(in r);", "")]
+    [Arguments("", "r = Retry();")]
+    public async Task Fix_Is_Offered_When_Guard_Receiver_Is_Not_Written_Before_Return(
+        string before,
+        string after
+    )
+    {
+        string source = WriteSource(
+            "r",
+            $$"""
+                        {{before}}
+                        if (other == null)
+                            return Error.Application.Internal();
+                        {{after}}
+            """
+        );
+
+        await Assert.That(await GetOfferedKeysAsync(source)).Count().IsEqualTo(1);
+    }
+
+    private static string WriteSource(string receiver, string body)
+    {
+        const string template = """
+            using LightningArc.Results;
+
+            class Holder
+            {
+                public Result Last;
+                public Holder Inner;
+            }
+
+            class Program
+            {
+                Result Retry() => Result.Success();
+                void Refresh(out Result value) => value = Result.Success();
+                void Touch(ref Result value) { }
+                void Read(in Result value) { }
+
+                Result Main(Result r, Holder other)
+                {
+                    if (RECEIVER.IsFailure)
+                    {
+            BODY
+                    }
+                    return Result.Success();
+                }
+            }
+            """;
+
+        return template.Replace("RECEIVER", receiver).Replace("BODY", body);
+    }
+
     private static Task<IReadOnlyList<string>> GetOfferedKeysAsync(string source) =>
         CodeFixProbe.GetOfferedKeysAsync<
             ResultErrorShadowingAnalyzer,

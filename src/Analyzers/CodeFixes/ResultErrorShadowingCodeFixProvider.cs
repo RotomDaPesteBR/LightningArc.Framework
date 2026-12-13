@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Composition;
 using System.Linq;
@@ -94,10 +95,14 @@ public class ResultErrorShadowingCodeFixProvider : CodeFixProvider
             semanticModel
         );
 
-        // A receiver such as `Load()` would be evaluated a second time by the fix.
+        // The fix reads `.Error` again: a receiver such as `Load()` would be evaluated a
+        // second time, and one written since the check may no longer be a failure.
         if (
             guards.Length == 0
-            || !guards.All(guard => CanRepeat(guard.Receiver, semanticModel))
+            || !guards.All(guard =>
+                CanRepeat(guard.Receiver, semanticModel)
+                && !IsWrittenBefore(guard, returned, semanticModel)
+            )
         )
         {
             return;
@@ -212,6 +217,84 @@ public class ResultErrorShadowingCodeFixProvider : CodeFixProvider
             AliasQualifiedNameSyntax or PredefinedTypeSyntax => true,
             _ => false,
         };
+
+    /// <summary>
+    /// Whether any part of the guard's receiver is written inside the guard before
+    /// <paramref name="returned"/> can run: earlier in the text, or anywhere in a loop
+    /// of the guard that also contains it.
+    /// </summary>
+    private static bool IsWrittenBefore(
+        FailureGuard guard,
+        ExpressionSyntax returned,
+        SemanticModel semanticModel
+    )
+    {
+        ImmutableArray<ISymbol> chain =
+        [
+            .. guard
+                .Receiver.DescendantNodesAndSelf()
+                .OfType<SimpleNameSyntax>()
+                .Select(name => semanticModel.GetSymbolInfo(name).Symbol)
+                .OfType<ISymbol>(),
+        ];
+
+        ImmutableArray<SyntaxNode> loops =
+        [
+            .. returned
+                .Ancestors()
+                .TakeWhile(node => node != guard.Body.Parent)
+                .Where(node =>
+                    node
+                        is ForStatementSyntax
+                            or CommonForEachStatementSyntax
+                            or WhileStatementSyntax
+                            or DoStatementSyntax
+                ),
+        ];
+
+        return guard
+            .Body.DescendantNodes()
+            .Where(node =>
+                node.SpanStart < returned.SpanStart
+                || loops.Any(loop => loop.Span.Contains(node.Span))
+            )
+            .SelectMany(WrittenExpressions)
+            .Any(written =>
+                semanticModel.GetSymbolInfo(written).Symbol is { } symbol
+                && chain.Contains(symbol, SymbolEqualityComparer.Default)
+            );
+    }
+
+    /// <summary>
+    /// The expressions <paramref name="node"/> writes to, or exposes for writing.
+    /// </summary>
+    private static IEnumerable<ExpressionSyntax> WrittenExpressions(SyntaxNode node) =>
+        node switch
+        {
+            AssignmentExpressionSyntax assignment => Targets(assignment.Left),
+            PrefixUnaryExpressionSyntax prefix
+                when prefix.IsKind(SyntaxKind.PreIncrementExpression)
+                    || prefix.IsKind(SyntaxKind.PreDecrementExpression) => [prefix.Operand],
+            PostfixUnaryExpressionSyntax postfix
+                when postfix.IsKind(SyntaxKind.PostIncrementExpression)
+                    || postfix.IsKind(SyntaxKind.PostDecrementExpression) => [postfix.Operand],
+            ArgumentSyntax argument
+                when argument.RefKindKeyword.IsKind(SyntaxKind.RefKeyword)
+                    || argument.RefKindKeyword.IsKind(SyntaxKind.OutKeyword) =>
+            [
+                argument.Expression,
+            ],
+            RefExpressionSyntax reference => [reference.Expression],
+            _ => [],
+        };
+
+    /// <summary>
+    /// The assignment target, or each element of a deconstruction target.
+    /// </summary>
+    private static IEnumerable<ExpressionSyntax> Targets(ExpressionSyntax left) =>
+        left is TupleExpressionSyntax tuple
+            ? tuple.Arguments.SelectMany(argument => Targets(argument.Expression))
+            : [left];
 
     /// <summary>
     /// Builds <c>g1.Error + g2.Error + &lt;newError&gt;</c>, chaining every guard

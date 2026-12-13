@@ -10,8 +10,16 @@ namespace LightningArc.Analyzers;
 /// </summary>
 /// <param name="symbol">The symbol checked by the guard condition.</param>
 /// <param name="receiver">The expression the guard condition reads it through.</param>
-internal readonly struct FailureGuard(ISymbol symbol, ExpressionSyntax receiver)
+/// <param name="body">The then-branch of the guard.</param>
+internal readonly struct FailureGuard(
+    ISymbol symbol,
+    ExpressionSyntax receiver,
+    StatementSyntax body
+)
 {
+    /// <summary>The then-branch of the guard, where the failure was proven.</summary>
+    public StatementSyntax Body { get; } = body;
+
     /// <summary>The symbol checked by the guard condition.</summary>
     public ISymbol Symbol { get; } = symbol;
 
@@ -55,7 +63,7 @@ internal static class FailureGuardResolver
                     && semanticModel.GetSymbolInfo(receiver).Symbol is { } symbol
                 )
                 {
-                    results.Add(new FailureGuard(symbol, receiver));
+                    results.Add(new FailureGuard(symbol, receiver, ifStmt.Statement));
                 }
             }
             // Add more guard types if needed (switch, etc.)
