@@ -375,4 +375,72 @@ public class ResultErrorUnsafeAccessTests
             ResultErrorUnsafeAccessCodeFixProvider.TryGetErrorKey
         );
     }
+
+    [Test]
+    [Arguments("items.Select(a => a.IsFailure ? a.Error : null)")]
+    [Arguments("nameof(a.Error)")]
+    public async Task Wrap_Rewrites_Only_The_Flagged_Receiver(string second)
+    {
+        // A 'nameof' operand is flagged by the analyzer too; a lambda's own access is not.
+        string flagged = second.StartsWith("nameof", StringComparison.Ordinal)
+            ? "nameof(a.[|Error|])"
+            : second;
+
+        string Program(string body) =>
+            $$"""
+                using System.Collections.Generic;
+                using System.Linq;
+                {{Usings}}
+
+                class Program
+                {
+                    static void Use(object first, object second) { }
+
+                    void M(Result a, List<Result> items)
+                    {
+                {{body}}
+                    }
+                }
+                """.ReplaceLineEndings();
+
+        await CodeFixVerifier<
+            ResultErrorUnsafeAccessAnalyzer,
+            ResultErrorUnsafeAccessCodeFixProvider
+        >.VerifyCodeFixAsync(
+            Program($"        Use(a.[|Error|], {flagged});"),
+            Program(
+                $"        if (a.TryGetError(out var error))\n        {{\n            Use(error, {second});\n        }}"
+            ),
+            ResultErrorUnsafeAccessCodeFixProvider.TryGetErrorKey
+        );
+    }
+
+    [Test]
+    public async Task Wrap_Not_Offered_For_Invocation_Receiver()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class Program
+            {
+                static void Use(object first, object second) { }
+
+                static object Log() => "";
+
+                static Result Get() => Result.Success();
+
+                void M()
+                {
+                    Use(Log(), Get().[|Error|]);
+                }
+            }
+            """;
+
+        var keys = await CodeFixProbe.GetOfferedKeysAsync<
+            ResultErrorUnsafeAccessAnalyzer,
+            ResultErrorUnsafeAccessCodeFixProvider
+        >(code);
+
+        await Assert.That(keys).IsEmpty();
+    }
 }

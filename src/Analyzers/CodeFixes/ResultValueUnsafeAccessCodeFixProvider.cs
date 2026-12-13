@@ -129,7 +129,7 @@ public class ResultValueUnsafeAccessCodeFixProvider : CodeFixProvider
         }
 
         string name = FixerSyntax.UniqueLocalName(model, statement.SpanStart, "value");
-        return Wrap(document, root, memberAccess, statement, name);
+        return Wrap(document, root, model, memberAccess, statement, name);
     }
 
     /// <summary>
@@ -246,6 +246,7 @@ public class ResultValueUnsafeAccessCodeFixProvider : CodeFixProvider
     private static Document Wrap(
         Document document,
         SyntaxNode root,
+        SemanticModel model,
         MemberAccessExpressionSyntax memberAccess,
         StatementSyntax statement,
         string name
@@ -276,8 +277,12 @@ public class ResultValueUnsafeAccessCodeFixProvider : CodeFixProvider
             );
 
         // Build the replacement block statement
-        ValueAccessRewriter rewriter = new(memberAccess, name);
-        StatementSyntax rewritten = (StatementSyntax)rewriter.Visit(statement);
+        StatementSyntax rewritten = FixerSyntax.ReplaceReceiverReads(
+            statement,
+            memberAccess,
+            name,
+            model
+        );
 
         IfStatementSyntax ifStatement = IfStatement(
                 tryGetValueInvocation,
@@ -288,19 +293,5 @@ public class ResultValueUnsafeAccessCodeFixProvider : CodeFixProvider
 
         SyntaxNode newRoot = root.ReplaceNode(statement, ifStatement);
         return document.WithSyntaxRoot(newRoot);
-    }
-
-    private class ValueAccessRewriter(MemberAccessExpressionSyntax valueAccess, string name)
-        : CSharpSyntaxRewriter
-    {
-        public override SyntaxNode? VisitMemberAccessExpression(
-            MemberAccessExpressionSyntax node
-        ) =>
-            node.Name.Identifier.ValueText == "Value"
-            && node.Expression.IsEquivalentTo(valueAccess.Expression)
-                ? IdentifierName(name)
-                    .WithLeadingTrivia(node.GetLeadingTrivia())
-                    .WithTrailingTrivia(node.GetTrailingTrivia())
-                : base.VisitMemberAccessExpression(node);
     }
 }

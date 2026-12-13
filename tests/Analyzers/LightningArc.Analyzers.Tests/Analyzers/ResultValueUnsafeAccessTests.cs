@@ -865,6 +865,128 @@ public class ResultValueUnsafeAccessTests
         >($"using LightningArc.Results;\nResult<int> r = Result.Success(1);\n{statements}\n");
 
     [Test]
+    [Arguments("items.Select(a => a.IsSuccess ? a.Value : 0)")]
+    [Arguments("Run(() => { var a = Result.Success(2); return a.Value!; })")]
+    public async Task Wrap_Does_Not_Rewrite_Shadowing_Receiver(string second)
+    {
+        await VerifyWrapOfAsync($"Use2(a.[|Value|], {second});", $"Use2(value, {second});");
+    }
+
+    [Test]
+    public async Task Wrap_Does_Not_Rewrite_Inside_Nameof()
+    {
+        await VerifyWrapOfAsync(
+            "Use2(a.[|Value|], nameof(a.[|Value|]));",
+            "Use2(value, nameof(a.Value));"
+        );
+    }
+
+    [Test]
+    public async Task Nothing_Offered_For_Access_Inside_Nameof()
+    {
+        var keys = await GetOfferedKeysAsync(
+            """
+            Result<int> M(Result<int> r)
+            {
+                Use(nameof(r.[|Value|]));
+                return r;
+            }
+            """
+        );
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("Use(Log() + Get().[|Value|]);")]
+    [Arguments("Use(Log() + all[0].[|Value|]);")]
+    [Arguments("Use(Log() + Get().Self.[|Value|]);")]
+    [Arguments("Use((r = Get()).IsSuccess.ToString() + r.[|Value|]);")]
+    [Arguments("Use((field = Get()).IsSuccess.ToString() + field.[|Value|]);")]
+    public async Task Wrap_Not_Offered_When_Receiver_Evaluation_Would_Move(string statement)
+    {
+        var keys = await GetOfferedKeysAsync(
+            $$"""
+            class Holder
+            {
+                public Result<int> Self = Result.Success(1);
+            }
+
+            Holder Get2() => new Holder();
+
+            static Result<int> Get() => Result.Success(1);
+
+            static int Log() => 0;
+
+            Result<int> field = Result.Success(1);
+
+            void M(Result<int> r, Result<int>[] all)
+            {
+                {{statement.Replace("Get().Self", "Get2().Self")}}
+            }
+            """
+        );
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("field")]
+    [Arguments("this.field")]
+    [Arguments("Shared")]
+    [Arguments("Program.Shared")]
+    [Arguments("this.holder.Inner")]
+    public async Task Wrap_Offered_For_Side_Effect_Free_Receiver(string receiver)
+    {
+        var keys = await GetOfferedKeysAsync(
+            $$"""
+            class Holder
+            {
+                public Result<int> Inner { get; } = Result.Success(1);
+            }
+
+            Result<int> field = Result.Success(1);
+            Holder holder = new Holder();
+
+            static Result<int> Shared { get; } = Result.Success(1);
+
+            void M()
+            {
+                Use({{receiver}}.[|Value|]);
+            }
+            """
+        );
+
+        await Assert.That(keys).Contains(ResultValueUnsafeAccessCodeFixProvider.TryGetValueKey);
+    }
+
+    private static Task VerifyWrapOfAsync(string statement, string fixedStatement)
+    {
+        static string Program(string body) =>
+            InClass(
+                $$"""
+                static void Use2(int first, object second) { }
+
+                static int Run(Func<int> callback) => callback();
+
+                void M(Result<int> a, List<Result<int>> items)
+                {
+                {{Indent(body)}}
+                }
+                """
+            );
+
+        return CodeFixVerifier<
+            ResultValueUnsafeAccessAnalyzer,
+            ResultValueUnsafeAccessCodeFixProvider
+        >.VerifyCodeFixAsync(
+            Program(statement),
+            Program($"if (a.TryGetValue(out var value))\n{{\n    {fixedStatement}\n}}"),
+            ResultValueUnsafeAccessCodeFixProvider.TryGetValueKey
+        );
+    }
+
+    [Test]
     public async Task Value_In_ExpressionBodied_Member_Offers_No_Statement_Fix()
     {
         var keys = await GetOfferedKeysAsync("int M(Result<int> r) => r.[|Value|];");
@@ -878,7 +1000,9 @@ public class ResultValueUnsafeAccessTests
     private static string InClass(string members) =>
         $$"""
             using System;
+            using System.Collections.Generic;
             using System.IO;
+            using System.Linq;
             using System.Threading.Tasks;
             {{Usings}}
 

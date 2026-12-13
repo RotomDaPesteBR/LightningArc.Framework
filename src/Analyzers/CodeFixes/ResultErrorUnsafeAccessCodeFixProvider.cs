@@ -99,12 +99,13 @@ public class ResultErrorUnsafeAccessCodeFixProvider : CodeFixProvider
         }
 
         string name = FixerSyntax.UniqueLocalName(model, statement.SpanStart, "error");
-        return Wrap(document, root, memberAccess, statement, name);
+        return Wrap(document, root, model, memberAccess, statement, name);
     }
 
     private static Document Wrap(
         Document document,
         SyntaxNode root,
+        SemanticModel model,
         MemberAccessExpressionSyntax memberAccess,
         StatementSyntax statement,
         string name
@@ -135,8 +136,12 @@ public class ResultErrorUnsafeAccessCodeFixProvider : CodeFixProvider
             );
 
         // Build the replacement block statement
-        ErrorAccessRewriter rewriter = new(memberAccess, name);
-        StatementSyntax rewritten = (StatementSyntax)rewriter.Visit(statement);
+        StatementSyntax rewritten = FixerSyntax.ReplaceReceiverReads(
+            statement,
+            memberAccess,
+            name,
+            model
+        );
 
         IfStatementSyntax ifStatement = IfStatement(
                 tryGetErrorInvocation,
@@ -147,19 +152,5 @@ public class ResultErrorUnsafeAccessCodeFixProvider : CodeFixProvider
 
         SyntaxNode newRoot = root.ReplaceNode(statement, ifStatement);
         return document.WithSyntaxRoot(newRoot);
-    }
-
-    private class ErrorAccessRewriter(MemberAccessExpressionSyntax errorAccess, string name)
-        : CSharpSyntaxRewriter
-    {
-        public override SyntaxNode? VisitMemberAccessExpression(
-            MemberAccessExpressionSyntax node
-        ) =>
-            node.Name.Identifier.ValueText == "Error"
-            && node.Expression.IsEquivalentTo(errorAccess.Expression)
-                ? IdentifierName(name)
-                    .WithLeadingTrivia(node.GetLeadingTrivia())
-                    .WithTrailingTrivia(node.GetTrailingTrivia())
-                : base.VisitMemberAccessExpression(node);
     }
 }

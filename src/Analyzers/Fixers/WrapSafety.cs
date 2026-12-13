@@ -35,6 +35,9 @@ internal static class WrapSafety
             || !IsDirectlyEvaluated(access, statement)
             // The receiver would be out of scope in the new condition.
             || UsesSymbolDeclaredIn(access.Expression, statement, model)
+            // The new condition evaluates the receiver before everything in the statement.
+            || !IsSideEffectFree(access.Expression, model)
+            || IsAssignedIn(access.Expression, statement, model)
         )
         {
             return false;
@@ -47,7 +50,7 @@ internal static class WrapSafety
     /// <summary>
     /// Determines whether running <paramref name="statement"/> itself always evaluates
     /// <paramref name="access"/>: it is not inside a nested statement, a lambda, a local
-    /// function, a query or a conditionally evaluated expression.
+    /// function, a query, a <c>nameof</c> operand or a conditionally evaluated expression.
     /// </summary>
     public static bool IsDirectlyEvaluated(ExpressionSyntax access, StatementSyntax statement) =>
         access.FirstAncestorOrSelf<StatementSyntax>() == statement
@@ -56,9 +59,84 @@ internal static class WrapSafety
             .Ancestors()
             .TakeWhile(node => node != statement)
             .Any(node =>
-                node is QueryExpressionSyntax || ResultReturnContext.IsFunctionBoundary(node)
+                node is QueryExpressionSyntax
+                || ResultReturnContext.IsFunctionBoundary(node)
+                || IsNameof(node)
             )
         && !IsConditionallyEvaluated(access, statement);
+
+    /// <summary>
+    /// Determines whether <paramref name="node"/> is a <c>nameof(...)</c> expression, whose
+    /// operand is never evaluated and whose text is the result.
+    /// </summary>
+    public static bool IsNameof(SyntaxNode node) =>
+        node
+            is InvocationExpressionSyntax
+            {
+                Expression: IdentifierNameSyntax { Identifier.ValueText: "nameof" }
+            };
+
+    private static bool IsSideEffectFree(ExpressionSyntax expression, SemanticModel model) =>
+        expression switch
+        {
+            ParenthesizedExpressionSyntax parenthesized => IsSideEffectFree(
+                parenthesized.Expression,
+                model
+            ),
+            PostfixUnaryExpressionSyntax postfix
+                when postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression) =>
+                IsSideEffectFree(postfix.Operand, model),
+            ThisExpressionSyntax or BaseExpressionSyntax => true,
+            IdentifierNameSyntax => model.GetSymbolInfo(expression).Symbol
+                is ILocalSymbol
+                    or IParameterSymbol
+                    or IFieldSymbol
+                    or IPropertySymbol,
+            MemberAccessExpressionSyntax member
+                when member.IsKind(SyntaxKind.SimpleMemberAccessExpression) => model
+                .GetSymbolInfo(member)
+                .Symbol
+                is IFieldSymbol
+                    or IPropertySymbol
+                && (
+                    model.GetSymbolInfo(member.Expression).Symbol is INamespaceOrTypeSymbol
+                    || IsSideEffectFree(member.Expression, model)
+                ),
+            _ => false,
+        };
+
+    private static bool IsAssignedIn(
+        ExpressionSyntax receiver,
+        StatementSyntax statement,
+        SemanticModel model
+    )
+    {
+        ISymbol[] read =
+        [
+            .. receiver
+                .DescendantNodesAndSelf()
+                .OfType<ExpressionSyntax>()
+                .Select(e => model.GetSymbolInfo(e).Symbol)
+                .OfType<ISymbol>(),
+        ];
+
+        return statement
+            .DescendantNodes()
+            .SelectMany(node =>
+                node switch
+                {
+                    AssignmentExpressionSyntax { Left: TupleExpressionSyntax tuple } =>
+                        tuple.Arguments.Select(a => a.Expression),
+                    AssignmentExpressionSyntax assignment => [assignment.Left],
+                    ArgumentSyntax argument when !argument.RefKindKeyword.IsKind(SyntaxKind.None) =>
+                        [argument.Expression],
+                    _ => Enumerable.Empty<ExpressionSyntax>(),
+                }
+            )
+            .Any(target =>
+                read.Contains(model.GetSymbolInfo(target).Symbol, SymbolEqualityComparer.Default)
+            );
+    }
 
     private static bool UsesSymbolDeclaredIn(
         ExpressionSyntax expression,

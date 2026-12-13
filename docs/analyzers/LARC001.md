@@ -46,10 +46,12 @@ Two actions, offered only when the result compiles. Neither is offered for expre
 - the statement is a `using` declaration, or sits before an `else`;
 - `.Value` is read inside a lambda, anonymous method, local function or query within the statement;
 - the receiver is declared by the statement itself (for example an `out var`);
+- the receiver is not a local, parameter, field or property chain (for example `Get().Value` or `items[0].Value`), or the statement assigns it: the condition evaluates it before the rest of the statement;
+- `.Value` appears only as a `nameof` operand (neither action is offered);
 - `.Value` is only conditionally evaluated: in a `?:` branch, on the right of `&&`, `||`, `??` or `??=`, after `?.`, or in a `switch` expression arm.
 In top-level programs, a variable used by any later top-level statement counts as used later.
 
-Comments and directives above the statement move above the new `if`.
+Comments and directives above the statement move above the new `if`. Only direct reads of the flagged receiver are replaced by the variable; reads inside lambdas, local functions, queries and `nameof` stay as written.
 
 Limitations: the wrap skips the whole statement on failure, where the original threw. Fix All applies the fixes one at a time, so wraps in the same block get distinct variable names.
 

@@ -31,6 +31,41 @@ internal static class FixerSyntax
             );
 
     /// <summary>
+    /// Replaces with <paramref name="name"/> the reads in <paramref name="statement"/> of the
+    /// same member on the same receiver symbol as <paramref name="access"/>. Reads inside
+    /// lambdas, local functions, queries and <c>nameof</c> are left alone.
+    /// </summary>
+    public static StatementSyntax ReplaceReceiverReads(
+        StatementSyntax statement,
+        MemberAccessExpressionSyntax access,
+        string name,
+        SemanticModel model
+    )
+    {
+        ISymbol? receiver = model.GetSymbolInfo(access.Expression).Symbol;
+
+        IEnumerable<MemberAccessExpressionSyntax> reads = statement
+            .DescendantNodes(node =>
+                !ResultReturnContext.IsFunctionBoundary(node)
+                && node is not QueryExpressionSyntax
+                && !WrapSafety.IsNameof(node)
+            )
+            .OfType<MemberAccessExpressionSyntax>()
+            .Where(read =>
+                read.Name.Identifier.ValueText == access.Name.Identifier.ValueText
+                && read.Expression.IsEquivalentTo(access.Expression)
+                && SymbolEqualityComparer.Default.Equals(
+                    model.GetSymbolInfo(read.Expression).Symbol,
+                    receiver
+                )
+            );
+
+        return statement.ReplaceNodes(reads, (read, _) =>
+            IdentifierName(name).WithTriviaFrom(read)
+        );
+    }
+
+    /// <summary>
     /// Returns <paramref name="baseName"/>, or the first of <c>baseName2</c>, <c>baseName3</c>…
     /// that is neither visible at <paramref name="position"/> nor declared anywhere in the
     /// enclosing member.
