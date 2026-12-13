@@ -52,8 +52,8 @@ public class ValueObjectRecordTypeCodeFixProvider : CodeFixProvider
 
         // GAP-8: withhold the class->record swap when the type hand-writes
         // equality or construction semantics — converting to a record would
-        // silently change runtime behavior. Syntax-only check (no
-        // SemanticModel needed). Only true `object`-equality overrides
+        // silently change runtime behavior. Syntax-only check. Only true
+        // `object`-equality overrides
         // withhold: a typed `Equals(T)` overload (e.g. `IEquatable<T>`) is
         // record-compatible and still offers the fix.
         // Constructor-shape decision: both block-bodied (`{ ... }`, including
@@ -69,6 +69,19 @@ public class ValueObjectRecordTypeCodeFixProvider : CodeFixProvider
             || (m is OperatorDeclarationSyntax od && od.OperatorToken.Text is "==" or "!=")
             || (m is ConstructorDeclarationSyntax cd && (cd.Body is not null || cd.ExpressionBody is not null)));
         if (hasCustomEquality)
+        {
+            return;
+        }
+
+        // A record may only inherit from object or another record (CS8864), and a class can
+        // never inherit from a record, so any other base class rules the swap out. Asked of
+        // the symbol: the base list alone cannot tell a class from an interface, and another
+        // partial declaration may be the one naming the base.
+        var semanticModel = await context
+            .Document.GetSemanticModelAsync(context.CancellationToken)
+            .ConfigureAwait(false);
+        var symbol = semanticModel?.GetDeclaredSymbol(declaration, context.CancellationToken);
+        if (symbol?.BaseType?.SpecialType != SpecialType.System_Object)
         {
             return;
         }

@@ -73,6 +73,28 @@ public class ValueObjectRecordTypeTests
     }
 
     [Test]
+    public async Task Fix_Not_Offered_When_Class_Has_Base_Class()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            public class Base { }
+
+            public class [|MyValueObject|] : Base, IValueObject<string>
+            {
+                public string Value => "x";
+            }
+            """;
+
+        IReadOnlyList<string> keys = await CodeFixProbe.GetOfferedKeysAsync<
+            ValueObjectRecordTypeAnalyzer,
+            ValueObjectRecordTypeCodeFixProvider
+        >(code);
+
+        await Assert.That(keys).IsEmpty();
+    }
+
+    [Test]
     public async Task CodeFix_With_Diagnostic_Outside_Any_Class_Offers_No_Fix_Without_Throwing()
     {
         // Regression pin (renumbering fix): the provider looked up the enclosing
@@ -191,8 +213,10 @@ public class ValueObjectRecordTypeTests
         // provider directly with a diagnostic on the class identifier, since
         // CodeFixVerifier cannot express "diagnostic present, no fix offered".
         using AdhocWorkspace workspace = new();
+        // The core library reference lets the provider resolve the base type as object.
         Document document = workspace
             .AddProject("Guards", LanguageNames.CSharp)
+            .AddMetadataReference(MetadataReference.CreateFromFile(typeof(object).Assembly.Location))
             .AddDocument("Guard.cs", source);
 
         SyntaxTree? tree = await document.GetSyntaxTreeAsync(CancellationToken.None);

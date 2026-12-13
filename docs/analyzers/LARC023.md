@@ -26,7 +26,7 @@ public record Money : IValueObject<decimal>
 
 ## Code fix
 
-Rewrites `class` to `record`. The fix is withheld when the type hand-writes equality or construction semantics — an `Equals`/`GetHashCode` override, an `==`/`!=` operator, or a constructor with a body (block or `=>`) — where the swap would change runtime behavior. A plain type with none of these still offers the fix.
+Rewrites `class` to `record`. The fix is withheld when the type hand-writes equality or construction semantics — an `Equals`/`GetHashCode` override, an `==`/`!=` operator, or a constructor with a body (block or `=>`) — where the swap would change runtime behavior. It is also withheld when the class has a base class other than `object`, since a record can only inherit from `object` or another record (CS8864). A plain type with none of these still offers the fix.
 
 ## Suppression
 
@@ -43,7 +43,7 @@ dotnet_diagnostic.LARC023.severity = none
 
 ## Scope & limitations
 
-Only `class` declarations are examined; anything already a `record` is out of scope. Recognition is structural (any `IValueObject` implementer, not just built-in types). The fix declines hand-written equality/construction cases (see Code fix); otherwise review the type before applying it.
+Only `class` declarations are examined; anything already a `record` is out of scope. Recognition is structural (any `IValueObject` implementer, not just built-in types). The fix declines hand-written equality/construction cases and classes with a base class (see Code fix); otherwise review the type before applying it.
 
 ## Related
 
