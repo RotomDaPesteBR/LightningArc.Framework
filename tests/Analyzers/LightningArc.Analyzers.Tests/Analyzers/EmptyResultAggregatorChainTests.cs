@@ -304,6 +304,68 @@ public class EmptyResultAggregatorChainTests
     }
 
     [Test]
+    public async Task Fix_Keeps_Qualified_Receiver()
+    {
+        const string code = """
+            class C
+            {
+                void M()
+                {
+                    var r = [|LightningArc.Results.Result.Aggregate().Build()|];
+                }
+            }
+            """;
+
+        const string fixedCode = """
+            class C
+            {
+                void M()
+                {
+                    var r = LightningArc.Results.Result.Success();
+                }
+            }
+            """;
+
+        await CodeFixVerifier<
+            EmptyResultAggregatorChainAnalyzer,
+            EmptyResultAggregatorChainCodeFixProvider
+        >.VerifyCodeFixAsync(code, fixedCode);
+    }
+
+    [Test]
+    public async Task Fix_Keeps_Alias_Receiver()
+    {
+        const string code = """
+            using R = LightningArc.Results.Result;
+
+            class C
+            {
+                void M()
+                {
+                    var r = [|R.Aggregate().Build()|];
+                }
+            }
+            """;
+
+        const string fixedCode = """
+            using R = LightningArc.Results.Result;
+
+            class C
+            {
+                void M()
+                {
+                    var r = R.Success();
+                }
+            }
+            """;
+
+        await CodeFixVerifier<
+            EmptyResultAggregatorChainAnalyzer,
+            EmptyResultAggregatorChainCodeFixProvider
+        >.VerifyCodeFixAsync(code, fixedCode);
+    }
+
+    [Test]
     public async Task CodeFix_With_BuildAsync_Offers_No_Fix()
     {
         // The provider must never offer the sync-only rewrite for BuildAsync.

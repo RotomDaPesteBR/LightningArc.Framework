@@ -23,7 +23,7 @@ Result result = Result.Aggregate()
 
 ## Code fix
 
-Available for the sync case only: a check-less `Result.Aggregate().Build()` chain is replaced with `Result.Success()`, which is what the empty chain always evaluates to. No fix is ever offered for `BuildAsync()` — the async chain cannot be proven empty from syntax alone, so rewriting it would risk discarding asynchronous work.
+Available for the sync case only: a check-less `Result.Aggregate().Build()` chain is replaced with `Result.Success()`, which is what the empty chain always evaluates to. The receiver is kept as written (`LightningArc.Results.Result.Aggregate()` becomes `LightningArc.Results.Result.Success()`, an alias `R.Aggregate()` becomes `R.Success()`). No fix is ever offered for `BuildAsync()` — the async chain cannot be proven empty from syntax alone, so rewriting it would risk discarding asynchronous work.
 
 ## Suppression
 
@@ -40,7 +40,7 @@ dotnet_diagnostic.LARC007.severity = none
 
 ## Scope & limitations
 
-Deliberate bail-outs (false negatives by design): if the chain contains any unrecognized method the analyzer stops reasoning and stays silent; if `Build()` is called on a stored variable (`var a = Result.Aggregate(); a.Build();`) it is not flagged, since proving emptiness across a variable boundary would need dataflow analysis. An unrelated type with `Aggregate()`/`Build()` members, or a compilation without `LightningArc.Results`, never triggers the rule.
+Deliberate bail-outs (false negatives by design): if the chain contains any unrecognized method the analyzer stops reasoning and stays silent; if `Build()` is called on a stored variable (`var a = Result.Aggregate(); a.Build();`) it is not flagged, since proving emptiness across a variable boundary would need dataflow analysis. An unrelated type with `Aggregate()`/`Build()` members, or a compilation without `LightningArc.Results`, never triggers the rule. The fix only rewrites the exact `<receiver>.Aggregate().Build()` shape.
 
 ## Related
 

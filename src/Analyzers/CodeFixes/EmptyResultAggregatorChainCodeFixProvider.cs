@@ -17,7 +17,8 @@ namespace LightningArc.Analyzers.CodeFixes;
 /// <summary>
 /// Code fix for LARC007 - replaces a check-less sync
 /// <c>Result.Aggregate().Build()</c> chain with <c>Result.Success()</c>, which is
-/// what the empty chain always evaluates to. Never offered for
+/// what the empty chain always evaluates to. The receiver is kept as written
+/// (qualified name or alias), so the fix does not depend on a <c>using</c>. Never offered for
 /// <c>BuildAsync()</c>: the async chain cannot be proven empty from syntax alone
 /// (no API path produces a check-less <c>Task&lt;ResultAggregator&gt;</c>), so
 /// rewriting it would risk discarding asynchronous work.
@@ -56,12 +57,24 @@ public class EmptyResultAggregatorChainCodeFixProvider : CodeFixProvider
             node as InvocationExpressionSyntax
             ?? node?.AncestorsAndSelf().OfType<InvocationExpressionSyntax>().FirstOrDefault();
 
+        // Only the exact `<receiver>.Aggregate().Build()` shape is rewritten; anything else
+        // (notably BuildAsync) is deliberately left without a fix.
         if (
-            invocation?.Expression is not MemberAccessExpressionSyntax memberAccess
-            || memberAccess.Name.Identifier.ValueText != "Build"
+            invocation?.Expression
+            is not MemberAccessExpressionSyntax
+            {
+                Name.Identifier.ValueText: "Build",
+                Expression: InvocationExpressionSyntax
+                {
+                    Expression: MemberAccessExpressionSyntax
+                    {
+                        Name.Identifier.ValueText: "Aggregate",
+                        Expression: ExpressionSyntax receiver,
+                    },
+                },
+            }
         )
         {
-            // Anything else (notably BuildAsync) is deliberately left without a fix.
             return;
         }
 
@@ -69,7 +82,7 @@ public class EmptyResultAggregatorChainCodeFixProvider : CodeFixProvider
             CodeAction.Create(
                 title: _title,
                 createChangedDocument: c =>
-                    ReplaceWithSuccessAsync(context.Document, invocation, c),
+                    ReplaceWithSuccessAsync(context.Document, invocation, receiver, c),
                 equivalenceKey: nameof(EmptyResultAggregatorChainCodeFixProvider)
             ),
             context.Diagnostics[0]
@@ -79,6 +92,7 @@ public class EmptyResultAggregatorChainCodeFixProvider : CodeFixProvider
     private static async Task<Document> ReplaceWithSuccessAsync(
         Document document,
         InvocationExpressionSyntax invocation,
+        ExpressionSyntax receiver,
         CancellationToken cancellationToken
     )
     {
@@ -94,7 +108,7 @@ public class EmptyResultAggregatorChainCodeFixProvider : CodeFixProvider
         InvocationExpressionSyntax successCall = InvocationExpression(
                 MemberAccessExpression(
                     SyntaxKind.SimpleMemberAccessExpression,
-                    IdentifierName("Result"),
+                    receiver.WithoutTrivia(),
                     IdentifierName("Success")
                 )
             )
