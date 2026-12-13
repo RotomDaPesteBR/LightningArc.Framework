@@ -10,6 +10,7 @@ namespace LightningArc.Analyzers;
 /// <summary>
 /// LARC044 - Detects a <c>GetConnection()</c>/<c>GetConnectionAsync()</c> acquisition with no
 /// matching <c>ReleaseConnection(...)</c> call in a <c>finally</c> block within the same method.
+/// When the connection is stored in a local, the <c>finally</c> must release that local.
 /// </summary>
 /// <remarks>
 /// <c>RepositoryBase</c>'s acquire/release contract is <c>try { ... GetConnection[Async] ... }
@@ -140,7 +141,17 @@ public class MissingReleaseConnectionAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        if (HasReleaseConnectionInFinally(enclosingMethod, context.SemanticModel, recognizer))
+        // A connection held in a local must be released through that local; any other shape
+        // (field, argument, chained call, ...) can't be tracked, so any release satisfies it.
+        TryGetAcquiredLocal(invocation, context.SemanticModel, out ILocalSymbol acquiredLocal);
+        if (
+            HasReleaseConnectionInFinally(
+                enclosingMethod,
+                context.SemanticModel,
+                recognizer,
+                acquiredLocal
+            )
+        )
         {
             return;
         }
@@ -148,6 +159,50 @@ public class MissingReleaseConnectionAnalyzer : DiagnosticAnalyzer
         context.ReportDiagnostic(
             Diagnostic.Create(Rule, invocation.GetLocation(), methodSymbol.Name)
         );
+    }
+
+    /// <summary>
+    /// Gets the local that receives the result of <paramref name="invocation"/>: true when the
+    /// invocation, optionally under <c>await</c> (with or without <c>ConfigureAwait</c>), is the
+    /// initializer of a local declarator or the right-hand side of a simple assignment to a local.
+    /// </summary>
+    internal static bool TryGetAcquiredLocal(
+        InvocationExpressionSyntax invocation,
+        SemanticModel model,
+        out ILocalSymbol local
+    )
+    {
+        ExpressionSyntax value = invocation;
+
+        // `await GetConnectionAsync().ConfigureAwait(false)`
+        if (
+            value.Parent is MemberAccessExpressionSyntax
+            {
+                Name.Identifier.ValueText: "ConfigureAwait",
+                Parent: InvocationExpressionSyntax { Parent: AwaitExpressionSyntax } configured,
+            }
+        )
+        {
+            value = configured;
+        }
+
+        if (value.Parent is AwaitExpressionSyntax awaitExpression)
+        {
+            value = awaitExpression;
+        }
+
+        ISymbol? target = value.Parent switch
+        {
+            EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator } =>
+                model.GetDeclaredSymbol(declarator),
+            AssignmentExpressionSyntax assignment
+                when assignment.IsKind(SyntaxKind.SimpleAssignmentExpression)
+                    && assignment.Right == value => model.GetSymbolInfo(assignment.Left).Symbol,
+            _ => null,
+        };
+
+        local = (target as ILocalSymbol)!;
+        return local != null;
     }
 
     /// <summary>
@@ -244,7 +299,8 @@ public class MissingReleaseConnectionAnalyzer : DiagnosticAnalyzer
     private static bool HasReleaseConnectionInFinally(
         MethodDeclarationSyntax method,
         SemanticModel semanticModel,
-        RepositoryTypeRecognizer recognizer
+        RepositoryTypeRecognizer recognizer,
+        ILocalSymbol? acquiredLocal
     )
     {
         foreach (TryStatementSyntax tryStatement in method.DescendantNodes().OfType<TryStatementSyntax>())
@@ -257,7 +313,13 @@ public class MissingReleaseConnectionAnalyzer : DiagnosticAnalyzer
             bool callsRelease = tryStatement
                 .Finally.Block.DescendantNodes()
                 .OfType<InvocationExpressionSyntax>()
-                .Any(candidate => IsReleaseConnectionCall(candidate, semanticModel, recognizer));
+                .Any(candidate =>
+                    IsReleaseConnectionCall(candidate, semanticModel, recognizer)
+                    && (
+                        acquiredLocal == null
+                        || ReleasesLocal(candidate, semanticModel, acquiredLocal)
+                    )
+                );
 
             if (callsRelease)
             {
@@ -266,6 +328,41 @@ public class MissingReleaseConnectionAnalyzer : DiagnosticAnalyzer
         }
 
         return false;
+    }
+
+    private static bool ReleasesLocal(
+        InvocationExpressionSyntax release,
+        SemanticModel semanticModel,
+        ILocalSymbol local
+    )
+    {
+        ExpressionSyntax? argument = release.ArgumentList.Arguments.FirstOrDefault()?.Expression;
+
+        // `(c)` and `c!` still pass the same local.
+        while (true)
+        {
+            if (argument is ParenthesizedExpressionSyntax parenthesized)
+            {
+                argument = parenthesized.Expression;
+            }
+            else if (
+                argument is PostfixUnaryExpressionSyntax postfix
+                && postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression)
+            )
+            {
+                argument = postfix.Operand;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return argument != null
+            && SymbolEqualityComparer.Default.Equals(
+                semanticModel.GetSymbolInfo(argument).Symbol,
+                local
+            );
     }
 
     private static bool IsReleaseConnectionCall(

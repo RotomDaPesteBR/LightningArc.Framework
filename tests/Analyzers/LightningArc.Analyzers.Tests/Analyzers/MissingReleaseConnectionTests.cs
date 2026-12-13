@@ -271,4 +271,152 @@ public class MissingReleaseConnectionTests
 
         await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
     }
+
+    [Test]
+    public async Task Two_Acquisitions_Only_First_Released_Reports_Second()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class MyRepository() : RepositoryBase(null!)
+            {
+                public void DoWork()
+                {
+                    var a = GetConnection();
+                    var b = [|GetConnection()|];
+                    try { }
+                    finally { ReleaseConnection(a); }
+                }
+            }
+            """;
+
+        await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
+    }
+    [Test]
+    public async Task Release_Of_Different_Local_Reports()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class MyRepository() : RepositoryBase(null!)
+            {
+                public void DoWork()
+                {
+                    var a = [|GetConnection()|];
+                    DbConnection? other = null;
+                    try { }
+                    finally { ReleaseConnection(other); }
+                }
+            }
+            """;
+
+        await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
+    }
+    [Test]
+    public async Task Both_Released_No_Diagnostic()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class MyRepository() : RepositoryBase(null!)
+            {
+                public void DoWork()
+                {
+                    var a = GetConnection();
+                    var b = GetConnection();
+                    try { }
+                    finally
+                    {
+                        ReleaseConnection(a);
+                        ReleaseConnection(b);
+                    }
+                }
+            }
+            """;
+
+        await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
+    }
+    [Test]
+    public async Task Assigned_Local_Released_No_Diagnostic()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class MyRepository() : RepositoryBase(null!)
+            {
+                public void DoWork()
+                {
+                    DbConnection? a = null;
+                    try { a = GetConnection(); }
+                    finally { ReleaseConnection(a); }
+                }
+            }
+            """;
+
+        await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
+    }
+    [Test]
+    public async Task Assigned_Local_Not_Released_Reports()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class MyRepository() : RepositoryBase(null!)
+            {
+                public void DoWork()
+                {
+                    DbConnection? a = null;
+                    DbConnection? other = null;
+                    try { a = [|GetConnection()|]; }
+                    finally { ReleaseConnection(other); }
+                }
+            }
+            """;
+
+        await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
+    }
+    [Test]
+    public async Task Parenthesized_And_NullForgiven_Release_No_Diagnostic()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class MyRepository() : RepositoryBase(null!)
+            {
+                public void DoWork()
+                {
+                    var a = GetConnection();
+                    var b = GetConnection();
+                    try { }
+                    finally
+                    {
+                        ReleaseConnection((a));
+                        ReleaseConnection(b!);
+                    }
+                }
+            }
+            """;
+
+        await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
+    }
+    [Test]
+    public async Task ConfiguredAwait_Release_Of_Different_Local_Reports()
+    {
+        const string code = $$"""
+            {{Usings}}
+
+            class MyRepository() : RepositoryBase(null!)
+            {
+                public async Task DoWorkAsync()
+                {
+                    var a = await [|GetConnectionAsync()|].ConfigureAwait(false);
+                    DbConnection? other = null;
+                    try { }
+                    finally { ReleaseConnection(other); }
+                }
+            }
+            """;
+
+        await AnalyzerVerifier<MissingReleaseConnectionAnalyzer>.VerifyAnalyzerAsync(code);
+    }
 }

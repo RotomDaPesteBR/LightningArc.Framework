@@ -4,7 +4,7 @@
 
 ## What it detects
 
-A `GetConnection()`/`GetConnectionAsync()` call with no matching `ReleaseConnection(...)` in a `finally` block of the same method. An unreleased factory-acquired connection leaks when the repository owns its connection.
+A `GetConnection()`/`GetConnectionAsync()` call with no matching `ReleaseConnection(...)` in a `finally` block of the same method. When the connection is stored in a local, the `finally` must release **that local**: releasing a different one does not count. An unreleased factory-acquired connection leaks when the repository owns its connection.
 
 ## ❌ Bad
 
@@ -57,6 +57,10 @@ dotnet_diagnostic.LARC044.severity = none
 ## Scope & limitations
 
 A directly-returned acquisition (`return GetConnection(...);`, `=> GetConnection(...)`, optionally awaited) is treated as forwarding to the caller's ownership and skipped — this keeps `RepositoryBase`'s own forwarding overloads quiet. Only regular method bodies are examined (constructors, field initializers, and local functions are out of scope). Acquire-in-one-method/release-in-another false-positives by design: the check is purely syntactic within one method and never does call-graph analysis. A `finally` calling an unrelated same-named `ReleaseConnection` does not satisfy the rule (the call must resolve to `RepositoryBase.ReleaseConnection`). Parenthesized or null-forgiving forwarding (`return (c);`, `return c!;`) still reports: the forwarding exclusion matches only the exact forwarding operand.
+
+The per-local check applies when the acquisition (optionally awaited, with or without `ConfigureAwait`) initializes a local or is assigned to one; `ReleaseConnection(c!)` and `ReleaseConnection((c))` count as releasing `c`. Other shapes (stored in a field, passed straight to another call) are satisfied by any `RepositoryBase.ReleaseConnection` in a `finally`. The check is not flow-sensitive: releasing an alias (`var d = c; ... ReleaseConnection(d);`) reports, and reassigning a local before releasing it is not detected.
+
+> **Upgrading:** this stricter check can surface new warnings in existing code, typically a method that acquires two connections and releases only one. Those are real leaks.
 
 ## Related
 
