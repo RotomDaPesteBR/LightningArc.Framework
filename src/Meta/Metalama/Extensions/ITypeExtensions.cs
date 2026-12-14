@@ -1,10 +1,8 @@
 using LightningArc.Metalama;
 using Metalama.Framework.Aspects;
 using Metalama.Framework.Code;
-using Metalama.Framework.Engine.Extensibility;
+using System.Collections.Immutable;
 using System.Security.Claims;
-
-// [assembly: ExportExtension(typeof(ITypeExtensions), ExtensionKinds.None)]
 
 namespace LightningArc.Metalama;
 
@@ -20,11 +18,11 @@ namespace LightningArc.Metalama;
 public static class ITypeExtensions
 {
     /// <summary>
-    /// Provides a list of non-serializable <see cref="IType"/> types,
-    /// used in the <see cref="IsSerializable(IType, Type[])"/> extension method.
+    /// Provides the default collection of non-serializable <see cref="Type"/> instances,
+    /// used in the <see cref="IsSerializable(IType, ReadOnlySpan{Type}, bool)"/> extension method.
     /// </summary>
     [CompileTime]
-    public static readonly Type[] NotSerializableTypes =
+    public static readonly ImmutableArray<Type> NotSerializableTypes =
     [
         typeof(CancellationToken),
         typeof(Stream),
@@ -58,21 +56,52 @@ public static class ITypeExtensions
     public static IType UnwrapType(this IType type) =>
         type.IsTask() ? type.GetAsyncInfo().ResultType : type;
 
+
     /// <summary>
-    /// Determines if the return type is a type generally considered serializable or one that should be
+    /// Determines if the type is generally considered serializable or one that should be
     /// inspected by aspects.
     /// </summary>
     /// <remarks>
-    /// Checks if the type is not in the list of types injected by the framework
-    /// (e.g., <see cref="CancellationToken"/>),
-    /// as these should generally not be serialized or inspected for business logic.
+    /// Checks if the type is not convertible to any of the ignored framework or custom types
+    /// (e.g., <see cref="CancellationToken"/>), as these should generally not be serialized
+    /// or inspected for business logic.
     /// </remarks>
-    /// <param name="notSerializableTypes">A list of types to be recognized as non-serializable.
-    /// Defaults to using the static property <see cref="NotSerializableTypes"/>.</param>
     /// <param name="type">The type to check.</param>
-    /// <returns><c>true</c> if the type is not in the ignored types list; otherwise, <c>false</c>.</returns>
+    /// <param name="notSerializableTypes">
+    /// An optional span of additional types to be recognized as non-serializable.
+    /// </param>
+    /// <param name="includeDefaults">
+    /// <c>true</c> to evaluate against <see cref="NotSerializableTypes"/> in addition to
+    /// <paramref name="notSerializableTypes"/>; <c>false</c> to evaluate only against
+    /// <paramref name="notSerializableTypes"/>. Defaults to <c>true</c>.
+    /// </param>
+    /// <returns><c>true</c> if the type is not in the ignored types lists; otherwise, <c>false</c>.</returns>
     [CompileTime]
-    public static bool IsSerializable(this IType type, Type[]? notSerializableTypes = null) =>
-        !(notSerializableTypes ?? NotSerializableTypes).Any(t => type.IsConvertibleTo(t));
+    public static bool IsSerializable(
+    this IType type,
+    ReadOnlySpan<Type> notSerializableTypes = default,
+    bool includeDefaults = true)
+    {
+        if (includeDefaults)
+        {
+            foreach (var t in NotSerializableTypes)
+            {
+                if (type.IsConvertibleTo(t))
+                {
+                    return false;
+                }
+            }
+        }
+
+        foreach (var t in notSerializableTypes)
+        {
+            if (type.IsConvertibleTo(t))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 }
 
