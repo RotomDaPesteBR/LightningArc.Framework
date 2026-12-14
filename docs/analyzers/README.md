@@ -12,7 +12,7 @@ To use analyzers in an **external** project consuming LightningArc via NuGet, yo
 
 | Band | Scope | IDs | Details |
 |---|---|---|---|
-| **Result** | Safe usage of the Result pattern | LARC001–LARC008 | [result-rules.md](result-rules.md) |
+| **Result** | Safe usage of the Result pattern | LARC001–LARC009 | [result-rules.md](result-rules.md) |
 | **ValueObject** | ValueObject creation, conversion, and shape | LARC020–LARC023 | [value-object-rules.md](value-object-rules.md) |
 | **Data** | Repository connection lifecycle and transactions | LARC040–LARC045 | [data-rules.md](data-rules.md) |
 | **Web** | Minimal API Result mapping | LARC060 | [web-rules.md](web-rules.md) |
@@ -32,6 +32,7 @@ To use analyzers in an **external** project consuming LightningArc via NuGet, yo
 | [LARC006](./LARC006.md) | Redundant try-catch for Result mapping | Warning |
 | [LARC007](./LARC007.md) | `ResultAggregator` built with no checks | Info |
 | [LARC008](./LARC008.md) | `Error` accumulated via `+=` inside a loop | Info |
+| [LARC009](./LARC009.md) | `Map` returns a nested Result | Warning |
 
 ### ValueObject Rules
 
@@ -67,7 +68,7 @@ To use analyzers in an **external** project consuming LightningArc via NuGet, yo
 
 ## Code Fixes
 
-Seventeen rules have automatic code fixes available in supported IDEs (Visual Studio, VS Code with C# Dev Kit):
+Eighteen rules have automatic code fixes available in supported IDEs (Visual Studio, VS Code with C# Dev Kit):
 
 | Rule | Fix Action |
 |---|---|
@@ -83,6 +84,7 @@ Seventeen rules have automatic code fixes available in supported IDEs (Visual St
 | LARC005 | Rewrites `return <newError>;` to `return <guard>.Error + <newError>;` |
 | LARC007 | Replaces check-less `Result.Aggregate().Build()` with `Result.Success()` (sync only) |
 | LARC008 | Collects into a `List<Error>` and calls `Error.Aggregate(list)` once (no Fix-All) |
+| LARC009 | Renames `Map`/`MapAsync` to `Bind`/`BindAsync` |
 | LARC020 | Wraps the literal as `<VO>.Create("literal")` |
 | LARC043 | Replaces the null argument with the single `GetConnection`-assigned local |
 | LARC044 | Moves the following statements into `try`/`finally` with `ReleaseConnection` (no Fix-All) |

@@ -21,6 +21,7 @@ public sealed class AnalyzerIdConsistencyTests
             ["LARC006"] = (1, 19, "Result"),
             ["LARC007"] = (1, 19, "Result"),
             ["LARC008"] = (1, 19, "Result"),
+            ["LARC009"] = (1, 19, "Result"),
             ["LARC020"] = (20, 39, "ValueObject"),
             ["LARC021"] = (20, 39, "ValueObject"),
             ["LARC022"] = (20, 39, "ValueObject"),

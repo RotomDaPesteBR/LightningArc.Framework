@@ -1,6 +1,6 @@
 # Result Rules
 
-Rules LARC001–LARC008 enforce safe usage of the Result pattern. Each section below summarizes the rule — follow the link for the full description, examples, suppression, and limitations.
+Rules LARC001–LARC009 enforce safe usage of the Result pattern. Each section below summarizes the rule — follow the link for the full description, examples, suppression, and limitations.
 
 ---
 
@@ -81,3 +81,13 @@ Details: [LARC007](LARC007.md)
 An `errors += e;` where the target is `Error`-typed and sits inside a loop. Each `+=` re-flattens the accumulated `AggregateError` from scratch, making N accumulations roughly O(N²) work. Collect failures in a list and combine once with `Error.Aggregate`, or use `ResultAggregator.CheckAll` for concurrent checks. The fix rewrites the loop into that single-pass batch form (a `List<Error>` plus one `Error.Aggregate` call).
 
 Details: [LARC008](LARC008.md)
+
+---
+
+## LARC009
+
+**`Map` returns a nested Result** — Warning — Code fix: yes
+
+A `Map`/`MapAsync` pipeline step whose lambda returns a `Result`/`Result<T>`, producing `Result<Result<T>>`. The outer Result reports success even when the inner one failed. The fix renames the call to `Bind`/`BindAsync`.
+
+Details: [LARC009](LARC009.md)
