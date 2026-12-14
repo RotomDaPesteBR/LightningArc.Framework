@@ -233,7 +233,7 @@ public static partial class ResultExtensions
     public static async Task<Result<TOut>> MapAsync<TIn, TOut>(
         this Result<TIn> result,
         Func<TIn, Task<Success<TOut>>> mapper
-    ) => result.IsSuccess ? await result.MapAsync(mapper).ConfigureAwait(false) : result.Error;
+    ) => result.IsSuccess ? await mapper(result.Value).ConfigureAwait(false) : result.Error;
     #endregion
 
     #endregion
