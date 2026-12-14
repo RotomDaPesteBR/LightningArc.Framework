@@ -65,27 +65,15 @@ public class NestedResultMapAnalyzer : DiagnosticAnalyzer
     {
         InvocationExpressionSyntax invocation = (InvocationExpressionSyntax)context.Node;
 
-        SimpleNameSyntax? name = invocation.Expression switch
-        {
-            MemberAccessExpressionSyntax access => access.Name,
-            MemberBindingExpressionSyntax binding => binding.Name,
-            SimpleNameSyntax simple => simple,
-            _ => null,
-        };
-
         if (
-            name?.Identifier.ValueText is not ("Map" or "MapAsync")
-            || context.SemanticModel.GetSymbolInfo(invocation, context.CancellationToken).Symbol
-                is not IMethodSymbol method
-        )
-        {
-            return;
-        }
-
-        string current = name.Identifier.ValueText;
-
-        if (
-            !ResultPipelineMethods.IsPipelineMethod(method, current)
+            ResultPipelineMethods.GetPipelineInvocation(
+                invocation,
+                context.SemanticModel,
+                context.CancellationToken,
+                "Map",
+                "MapAsync"
+            )
+                is not var (name, method)
             || !recognizer.IsResultType(
                 ResultPipelineMethods.ResultValueType(method.ReturnType, recognizer)
             )
@@ -93,6 +81,8 @@ public class NestedResultMapAnalyzer : DiagnosticAnalyzer
         {
             return;
         }
+
+        string current = name.Identifier.ValueText;
 
         context.ReportDiagnostic(
             Diagnostic.Create(

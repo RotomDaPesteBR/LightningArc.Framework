@@ -66,29 +66,22 @@ public class AsyncDelegateInSyncStepAnalyzer : DiagnosticAnalyzer
     {
         InvocationExpressionSyntax invocation = (InvocationExpressionSyntax)context.Node;
 
-        SimpleNameSyntax? name = invocation.Expression switch
-        {
-            MemberAccessExpressionSyntax access => access.Name,
-            MemberBindingExpressionSyntax binding => binding.Name,
-            SimpleNameSyntax simple => simple,
-            _ => null,
-        };
-
         if (
-            name?.Identifier.ValueText is not ("Map" or "Tap" or "OnFailure")
-            || context.SemanticModel.GetSymbolInfo(invocation, context.CancellationToken).Symbol
-                is not IMethodSymbol method
+            ResultPipelineMethods.GetPipelineInvocation(
+                invocation,
+                context.SemanticModel,
+                context.CancellationToken,
+                "Map",
+                "Tap",
+                "OnFailure"
+            )
+            is not var (name, method)
         )
         {
             return;
         }
 
         string current = name.Identifier.ValueText;
-
-        if (!ResultPipelineMethods.IsPipelineMethod(method, current))
-        {
-            return;
-        }
 
         // Every synchronous Tap/OnFailure takes an Action, so a Task produced there is lost.
         bool dropsTask =

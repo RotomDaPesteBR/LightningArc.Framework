@@ -198,6 +198,39 @@ public class AsyncDelegateInSyncStepTests
             InClass("Task<Result<int>> M(Result<int> r) => r.MapAsync(v => GetAsync(v));")
         );
 
+    [Test]
+    public async Task Fix_Return_Statement_In_NonAsync_Task_Method() =>
+        await VerifyFix.VerifyCodeFixAsync(
+            InClass(
+                """
+                Task<Result<int>> M(Result<int> r)
+                    {
+                        return {|CS0029:r.[|Map|](v => GetAsync(v))|};
+                    }
+                """
+            ),
+            InClass(
+                """
+                Task<Result<int>> M(Result<int> r)
+                    {
+                        return r.MapAsync(v => GetAsync(v));
+                    }
+                """
+            )
+        );
+
+    // The lambda takes its Task return type from the delegate it is assigned to.
+    [Test]
+    public async Task Fix_Return_In_NonAsync_Lambda() =>
+        await VerifyFix.VerifyCodeFixAsync(
+            InMethod(
+                "Func<Result<int>, Task<Result<int>>> f = x => {|CS0029:{|CS1662:x.[|Map|](v => GetAsync(v))|}|};"
+            ),
+            InMethod(
+                "Func<Result<int>, Task<Result<int>>> f = x => x.MapAsync(v => GetAsync(v));"
+            )
+        );
+
     // The examples of docs/analyzers/LARC016.md.
     [Test]
     public async Task Fix_Documented_Examples() =>

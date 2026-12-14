@@ -1,4 +1,7 @@
+using System.Linq;
+using System.Threading;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace LightningArc.Analyzers;
 
@@ -19,6 +22,35 @@ internal static class ResultPipelineMethods
         return definition.Name == name
             && definition.ContainingType is { Name: "ResultExtensions", ContainingType: null } type
             && type.ContainingNamespace.ToDisplayString() == "LightningArc.Results";
+    }
+
+    /// <summary>
+    /// The method name and symbol of <paramref name="invocation"/> when it calls the
+    /// <c>LightningArc.Results.ResultExtensions</c> method called one of
+    /// <paramref name="names"/>; otherwise null. The name is checked before the symbol is bound.
+    /// </summary>
+    public static (SimpleNameSyntax Name, IMethodSymbol Method)? GetPipelineInvocation(
+        InvocationExpressionSyntax invocation,
+        SemanticModel model,
+        CancellationToken cancellationToken,
+        params string[] names
+    )
+    {
+        SimpleNameSyntax? name = invocation.Expression switch
+        {
+            MemberAccessExpressionSyntax access => access.Name,
+            MemberBindingExpressionSyntax binding => binding.Name,
+            SimpleNameSyntax simple => simple,
+            _ => null,
+        };
+
+        return
+            name != null
+            && names.Contains(name.Identifier.ValueText)
+            && model.GetSymbolInfo(invocation, cancellationToken).Symbol is IMethodSymbol method
+            && IsPipelineMethod(method, name.Identifier.ValueText)
+            ? (name, method)
+            : null;
     }
 
     /// <summary>
