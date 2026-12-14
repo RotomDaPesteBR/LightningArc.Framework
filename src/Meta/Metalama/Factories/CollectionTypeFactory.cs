@@ -12,12 +12,8 @@ public static class CollectionTypeFactory
 {
     #region Types
     private static readonly Type _iEnumerableType = typeof(IEnumerable<>);
-    private static readonly INamedType _iEnumerableIType = NamedTypeFactory.GetType(_iEnumerableType);
-    #endregion
 
-    #region ITypes
     private static readonly Type _listType = typeof(List<>);
-    private static readonly INamedType _listIType = NamedTypeFactory.GetType(_listType);
     #endregion
 
     #region GetIEnumerableType
@@ -28,7 +24,7 @@ public static class CollectionTypeFactory
     /// <returns>An <see cref="INamedType"/> representing <c>IEnumerable&lt;type&gt;</c>.</returns>
 
     [CompileTime] 
-    public static INamedType GetIEnumerableType(Type type) => _iEnumerableIType.MakeGenericInstance(type);
+    public static INamedType GetIEnumerableType(Type type) => NamedTypeFactory.GetType(_iEnumerableType).MakeGenericInstance(type);
 
     /// <summary>
     /// Creates a generic instance of <see cref="IEnumerable{T}"/> with the specified element type.
@@ -37,7 +33,7 @@ public static class CollectionTypeFactory
     /// <returns>An <see cref="INamedType"/> representing <c>IEnumerable&lt;type&gt;</c>.</returns>
 
     [CompileTime] 
-    public static INamedType GetIEnumerableType(IType type) => _iEnumerableIType.MakeGenericInstance(type);
+    public static INamedType GetIEnumerableType(IType type) => NamedTypeFactory.GetType(_iEnumerableType).MakeGenericInstance(type);
     #endregion
 
     #region GetListType
@@ -47,7 +43,7 @@ public static class CollectionTypeFactory
     /// <param name="type">The element type (<c>T</c>) of the <see cref="List{T}"/>.</param>
     /// <returns>An <see cref="INamedType"/> representing <c>List&lt;type&gt;</c>.</returns>
     [CompileTime]
-    public static INamedType GetListType(Type type) => _listIType.MakeGenericInstance(type);
+    public static INamedType GetListType(Type type) => NamedTypeFactory.GetType(_listType).MakeGenericInstance(type);
 
     /// <summary>
     /// Creates a generic instance of <see cref="List{T}"/> with the specified element type.
@@ -56,7 +52,7 @@ public static class CollectionTypeFactory
     /// <returns>An <see cref="INamedType"/> representing <c>List&lt;type&gt;</c>.</returns>
 
     [CompileTime]
-    public static INamedType GetListType(IType type) => _listIType.MakeGenericInstance(type);
+    public static INamedType GetListType(IType type) => NamedTypeFactory.GetType(_listType).MakeGenericInstance(type);
     #endregion
 }
 
