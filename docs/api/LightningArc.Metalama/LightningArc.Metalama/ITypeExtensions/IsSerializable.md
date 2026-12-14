@@ -1,23 +1,25 @@
 # ITypeExtensions.IsSerializable method
 
-Determines if the return type is a type generally considered serializable or one that should be inspected by aspects.
+Determines if the type is generally considered serializable or one that should be inspected by aspects.
 
 ```csharp
-public static bool IsSerializable(this IType type, Type[]? notSerializableTypes = null)
+public static bool IsSerializable(this IType type, 
+    ReadOnlySpan<Type> notSerializableTypes = default, bool includeDefaults = true)
 ```
 
 | parameter | description |
 | --- | --- |
-| notSerializableTypes | A list of types to be recognized as non-serializable. Defaults to using the static property [`NotSerializableTypes`](./NotSerializableTypes.md). |
 | type | The type to check. |
+| notSerializableTypes | An optional span of additional types to be recognized as non-serializable. |
+| includeDefaults | `true` to evaluate against [`NotSerializableTypes`](./NotSerializableTypes.md) in addition to *notSerializableTypes*; `false` to evaluate only against *notSerializableTypes*. Defaults to `true`. |
 
 ## Return Value
 
-`true` if the type is not in the ignored types list; otherwise, `false`.
+`true` if the type is not in the ignored types lists; otherwise, `false`.
 
 ## Remarks
 
-Checks if the type is not in the list of types injected by the framework (e.g., CancellationToken), as these should generally not be serialized or inspected for business logic.
+Checks if the type is not convertible to any of the ignored framework or custom types (e.g., CancellationToken), as these should generally not be serialized or inspected for business logic.
 
 ## See Also
 

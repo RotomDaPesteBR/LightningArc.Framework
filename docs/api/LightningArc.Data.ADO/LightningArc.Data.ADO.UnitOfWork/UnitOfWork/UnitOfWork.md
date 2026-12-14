@@ -1,4 +1,4 @@
-# UnitOfWork constructor
+# UnitOfWork constructor (1 of 2)
 
 Implementation of the Unit of Work pattern for database operations using ADO.NET. Manages the lifecycle of a DbConnection and its associated DbTransaction.
 
@@ -9,6 +9,31 @@ public UnitOfWork(IConnectionFactory connectionFactory)
 | parameter | description |
 | --- | --- |
 | connectionFactory | The factory responsible for providing database connections. |
+
+## Remarks
+
+Instances are reusable: after a commit or rollback the underlying resources are released and a new transaction can be started with [`Begin`](./Begin.md) or [`BeginAsync`](./BeginAsync.md). Only [`Dispose`](./Dispose.md) and [`DisposeAsync`](./DisposeAsync.md) make the instance permanently unusable. This type is not thread-safe.
+
+## See Also
+
+* interface [IConnectionFactory](../../LightningArc.Data.ADO.Factories/IConnectionFactory.md)
+* class [UnitOfWork](../UnitOfWork.md)
+* namespace [LightningArc.Data.ADO.UnitOfWork](../../README.md)
+
+---
+
+# UnitOfWork constructor (2 of 2)
+
+Initializes a new instance of the [`UnitOfWork`](../UnitOfWork.md) class that logs its transaction lifecycle and the failures it suppresses.
+
+```csharp
+public UnitOfWork(IConnectionFactory connectionFactory, ILogger<UnitOfWork> logger)
+```
+
+| parameter | description |
+| --- | --- |
+| connectionFactory | The factory responsible for providing database connections. |
+| logger | The logger instance. A `null` value disables logging. |
 
 ## See Also
 

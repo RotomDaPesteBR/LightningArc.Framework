@@ -15,7 +15,7 @@
 | static class [ErrorMappingServiceExtensions](./LightningArc.Results.AspNetCore/ErrorMappingServiceExtensions.md) | Provides extension methods for the [`ErrorMappingService`](./LightningArc.Results.AspNetCore/ErrorMappingService.md) to group and add error mappings in a modular way. |
 | class [ErrorMetadata](./LightningArc.Results.AspNetCore/ErrorMetadata.md) | Represents the structured metadata of a registered error. |
 | class [ErrorResult](./LightningArc.Results.AspNetCore/ErrorResult.md) | Represents an HTTP result that maps an Error instance to a standard "Problem Details" response (RFC 7807). |
-| class [ResultExceptionHandler](./LightningArc.Results.AspNetCore/ResultExceptionHandler.md) | Handles global exceptions and converts them into standardized Error responses consistent with the library's [`EndpointResult`](./LightningArc.Results.AspNetCore/EndpointResult.md) pattern. |
+| class [ResultExceptionHandler](./LightningArc.Results.AspNetCore/ResultExceptionHandler.md) |  |
 | static class [ResultExtensions](./LightningArc.Results.AspNetCore/ResultExtensions.md) | Provides extension methods for the Result class, allowing configuration of the content type (Content-Type) for the HTTP response. |
 | static class [ServiceCollectionExtensions](./LightningArc.Results.AspNetCore/ServiceCollectionExtensions.md) | Provides extension methods for registering the endpoint results feature in the application's service collection. |
 | class [SuccessDetail](./LightningArc.Results.AspNetCore/SuccessDetail.md) | Represents detailed information about a successful operation, used for custom success response formatting. |

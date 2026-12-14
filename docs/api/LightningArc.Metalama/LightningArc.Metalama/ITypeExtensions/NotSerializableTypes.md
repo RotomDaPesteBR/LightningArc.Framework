@@ -1,9 +1,9 @@
 # ITypeExtensions.NotSerializableTypes field
 
-Provides a list of non-serializable IType types, used in the [`IsSerializable`](./IsSerializable.md) extension method.
+Provides the default collection of non-serializable Type instances, used in the [`IsSerializable`](./IsSerializable.md) extension method.
 
 ```csharp
-public static readonly Type[] NotSerializableTypes;
+public static readonly ImmutableArray<Type> NotSerializableTypes;
 ```
 
 ## See Also

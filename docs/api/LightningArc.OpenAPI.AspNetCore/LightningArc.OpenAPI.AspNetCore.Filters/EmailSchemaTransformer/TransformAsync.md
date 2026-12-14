@@ -1,9 +1,25 @@
 # EmailSchemaTransformer.TransformAsync method
 
+Transforms the OpenAPI schema for the Email type, ensuring it is represented as a string with an "email" format.
+
 ```csharp
 public Task TransformAsync(OpenApiSchema schema, OpenApiSchemaTransformerContext context, 
     CancellationToken cancellationToken)
 ```
+
+| parameter | description |
+| --- | --- |
+| schema | The current OpenAPI schema to be transformed. |
+| context | The schema transformer context, containing information about the schema being processed. |
+| cancellationToken | A token to observe for operation cancellation. |
+
+## Return Value
+
+A Task representing the asynchronous operation.
+
+## Remarks
+
+If the *context* indicates that the schema belongs to the Email type, its properties will be removed, its type will be set to "string", its format to "email", and an example will be added for better documentation.
 
 ## See Also
 

@@ -1,7 +1,5 @@
 # ResultExceptionHandler constructor
 
-Handles global exceptions and converts them into standardized Error responses consistent with the library's [`EndpointResult`](../EndpointResult.md) pattern.
-
 ```csharp
 public ResultExceptionHandler(ILogger<ResultExceptionHandler> logger)
 ```

@@ -19,7 +19,7 @@ public abstract class RepositoryBase
 | [GetConnection](RepositoryBase/GetConnection.md)() | Retrieves the database connection using the inherited connection factory or an existing connection. |
 | [GetConnection](RepositoryBase/GetConnection.md)(…) | Retrieves a database connection overriding the default behavior with a custom connection factory. |
 | [GetConnectionAsync](RepositoryBase/GetConnectionAsync.md)(…) | Asynchronously retrieves the database connection using the inherited connection factory or an existing connection. (2 methods) |
-| [ReleaseConnection](RepositoryBase/ReleaseConnection.md)(…) | Closes and disposes of the provided database connection if it was not externally managed (i.e., if no transaction or persistent connection was provided). |
+| [ReleaseConnection](RepositoryBase/ReleaseConnection.md)(…) | Closes and disposes of the provided database connection, except when it is the one given to the constructor, which remains owned by the caller. |
 
 ## See Also
 

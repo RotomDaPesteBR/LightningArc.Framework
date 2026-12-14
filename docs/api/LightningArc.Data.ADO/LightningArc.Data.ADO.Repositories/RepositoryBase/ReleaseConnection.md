@@ -1,6 +1,6 @@
 # RepositoryBase.ReleaseConnection method
 
-Closes and disposes of the provided database connection if it was not externally managed (i.e., if no transaction or persistent connection was provided).
+Closes and disposes of the provided database connection, except when it is the one given to the constructor, which remains owned by the caller.
 
 ```csharp
 protected void ReleaseConnection(DbConnection? dbConnection)
