@@ -110,6 +110,13 @@ public class NestedResultMapTests
         );
 
     [Test]
+    public async Task Fix_Renames_To_Bind_When_Target_Is_The_Inner_Result() =>
+        await VerifyFix.VerifyCodeFixAsync(
+            InMethod("Result<int> x = {|CS0266:r.[|Map|](v => Result.Success(v + 1))|};"),
+            InMethod("Result<int> x = r.Bind(v => Result.Success(v + 1));")
+        );
+
+    [Test]
     public async Task Fix_Renames_To_BindAsync() =>
         await VerifyFix.VerifyCodeFixAsync(
             InAsyncMethod("var x = await t.[|MapAsync|](v => Result.Success(v));"),

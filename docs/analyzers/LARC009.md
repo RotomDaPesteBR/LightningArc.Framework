@@ -9,14 +9,14 @@ A `Map` or `MapAsync` pipeline step from `LightningArc.Results` whose value is i
 ## ❌ Bad
 
 ```csharp
-Result<Result<User>> user = id.Map(value => FindUser(value)); // warns: FindUser returns Result<User>
+var user = id.Map(value => FindUser(value)); // warns: FindUser returns Result<User>
 var saved = await userTask.MapAsync(u => Save(u)); // warns
 ```
 
 ## ✅ Good
 
 ```csharp
-Result<User> user = id.Bind(value => FindUser(value));
+var user = id.Bind(value => FindUser(value));
 var saved = await userTask.BindAsync(u => Save(u));
 ```
 

@@ -58,6 +58,8 @@ dotnet_diagnostic.LARC016.severity = none
 
 Only fires on the `Map`/`Tap`/`OnFailure` extension methods of `LightningArc.Results`. Assigning the Task, as in `Tap(x => _ = SendAsync(x))`, counts as a deliberate fire-and-forget and is not reported.
 
+When the lambda given to `Map` returns a non-generic `Task` or `ValueTask`, the message still names `MapAsync`, but `MapAsync` has no overload for it, so the fix is not offered. Use `TapAsync` instead; a `ValueTask` also needs `.AsTask()`.
+
 The fix is not offered when:
 
 - the enclosing function is not `async` and does not return the call as a Task;
