@@ -1,5 +1,6 @@
 using LightningArc.Analyzers.CodeFixes;
 using LightningArc.Analyzers.Tests.Verifiers;
+using LightningArc.Results;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -180,6 +181,131 @@ public class ErrorDiscardedTests
                 """
                 // why
                             /* a */ return Error.Validation.MissingField( "name" ) /* b */; // c
+                """
+            )
+        );
+
+    private const string _myError = """
+        class MyError : Error
+            {
+                public MyError() : base(1, 1, "x") { }
+            }
+
+        """;
+
+    // 'return new MyError();' would bind the value conversion: a success holding the error.
+    [Test]
+    public async Task Return_Fix_Withheld_When_Error_Would_Be_The_Success_Value() =>
+        await AssertNoFix(
+            InClass(
+                _myError
+                    + """
+                        Result<MyError> M(bool bad)
+                        {
+                            if (bad) { [|new MyError()|]; }
+                            return default!;
+                        }
+                    """
+            )
+        );
+
+    [Test]
+    public async Task Return_Fix_Withheld_When_Error_Would_Be_The_Async_Success_Value() =>
+        await AssertNoFix(
+            InClass(
+                _myError
+                    + """
+                        async Task<Result<MyError>> M(bool bad)
+                        {
+                            await Task.Yield();
+                            if (bad) { [|new MyError()|]; }
+                            return default!;
+                        }
+                    """
+            )
+        );
+
+    [Test]
+    public async Task Fix_Offered_For_Plain_Error_When_Value_Type_Is_Derived() =>
+        await VerifyFix.VerifyCodeFixAsync(
+            InClass(
+                _myError
+                    + """
+                        Result<MyError> M(bool bad)
+                        {
+                            if (bad) { [|Error.Validation.MissingField("a")|]; }
+                            return default!;
+                        }
+                    """
+            ),
+            InClass(
+                _myError
+                    + """
+                        Result<MyError> M(bool bad)
+                        {
+                            if (bad) { return Error.Validation.MissingField("a"); }
+                            return default!;
+                        }
+                    """
+            )
+        );
+
+    [Test]
+    public async Task Fix_Offered_For_Result_Of_Object() =>
+        await VerifyFix.VerifyCodeFixAsync(
+            InClass(
+                """
+                Result<object> M(bool bad)
+                    {
+                        if (bad) { [|Error.Validation.MissingField("a")|]; }
+                        return 1;
+                    }
+                """
+            ),
+            InClass(
+                """
+                Result<object> M(bool bad)
+                    {
+                        if (bad) { return Error.Validation.MissingField("a"); }
+                        return 1;
+                    }
+                """
+            )
+        );
+
+    private sealed class DerivedError : Error
+    {
+        public DerivedError()
+            : base(1, 1, "x") { }
+    }
+
+    // The bindings the offered and withheld cases above rely on, as the compiler resolves them.
+    [Test]
+    public async Task Returned_Error_Binds_As_Expected()
+    {
+        static Result<DerivedError> PlainIntoDerived() => Error.Validation.MissingField("a");
+        static Result<object> PlainIntoObject() => Error.Validation.MissingField("a");
+        static Result<object> DerivedIntoObject() => new DerivedError();
+        static Result<DerivedError> DerivedIntoDerived() => new DerivedError();
+
+        await Assert.That(PlainIntoDerived().IsFailure).IsTrue();
+        await Assert.That(PlainIntoObject().IsFailure).IsTrue();
+        await Assert.That(DerivedIntoObject().IsFailure).IsTrue();
+        await Assert.That(DerivedIntoDerived().IsSuccess).IsTrue();
+    }
+
+    // Spec: an 'await' statement is not an invocation, creation or member access.
+    [Test]
+    public async Task Awaited_Error_Not_Reported() =>
+        await VerifyAn.VerifyAnalyzerAsync(
+            InClass(
+                """
+                Task<Error> GetErrorAsync() => Task.FromResult<Error>(null!);
+
+                    async Task M()
+                    {
+                        await GetErrorAsync();
+                    }
                 """
             )
         );

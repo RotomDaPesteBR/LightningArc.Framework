@@ -54,14 +54,19 @@ public class ErrorDiscardedCodeFixProvider : CodeFixProvider
             .OfType<ExpressionStatementSyntax>()
             .FirstOrDefault();
 
+        if (statement?.Parent is not BlockSyntax)
+        {
+            return;
+        }
+
+        ResultTypeRecognizer recognizer = ResultTypeRecognizer.Resolve(model.Compilation);
         if (
-            statement?.Parent is not BlockSyntax
-            || !ResultReturnContext.CanInsertReturn(
+            !ResultReturnContext.CanInsertReturn(
                 statement,
                 afterStatement: false,
                 model,
-                ResultTypeRecognizer.Resolve(model.Compilation)
-            )
+                recognizer
+            ) || WouldReturnSuccess(statement, model, recognizer)
         )
         {
             return;
@@ -80,6 +85,35 @@ public class ErrorDiscardedCodeFixProvider : CodeFixProvider
             ),
             context.Diagnostics[0]
         );
+    }
+
+    /// <summary>
+    /// Determines whether returning the error would build a successful result holding it: the
+    /// function returns <c>Result&lt;T&gt;</c> with an <c>Error</c> type <c>T</c> that the
+    /// expression converts to, so the conversion from the value wins over the one from
+    /// <c>Error</c>.
+    /// </summary>
+    private static bool WouldReturnSuccess(
+        StatementSyntax statement,
+        SemanticModel model,
+        ResultTypeRecognizer recognizer
+    )
+    {
+        SyntaxNode function = statement
+            .Ancestors()
+            .First(ResultReturnContext.IsFunctionBoundary);
+        IMethodSymbol? method = (
+            function is AnonymousFunctionExpressionSyntax
+                ? model.GetSymbolInfo(function).Symbol
+                : model.GetDeclaredSymbol(function)
+        ) as IMethodSymbol;
+        ITypeSymbol? type = model.GetTypeInfo(((ExpressionStatementSyntax)statement).Expression).Type;
+
+        return type != null
+            && ResultTypeRecognizer.UnwrapTask(method?.ReturnType)
+                is INamedTypeSymbol { TypeArguments: { Length: 1 } arguments }
+            && recognizer.IsErrorType(arguments[0])
+            && model.Compilation.ClassifyCommonConversion(type, arguments[0]).IsImplicit;
     }
 
     private static ReturnStatementSyntax ToReturn(ExpressionStatementSyntax statement) =>
