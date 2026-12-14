@@ -1,6 +1,6 @@
 # Result Rules
 
-Rules LARC001–LARC009 and LARC016 enforce safe usage of the Result pattern. Each section below summarizes the rule — follow the link for the full description, examples, suppression, and limitations.
+Rules LARC001–LARC009, LARC016 and LARC017 enforce safe usage of the Result pattern. Each section below summarizes the rule — follow the link for the full description, examples, suppression, and limitations.
 
 ---
 
@@ -101,3 +101,13 @@ Details: [LARC009](LARC009.md)
 A `Map` whose lambda returns a Task, or a `Tap`/`OnFailure` whose delegate is `async` or returns a Task. Nothing awaits the work: `Map` yields `Result<Task<T>>`, and `Tap`/`OnFailure` run an `async void` or drop the Task. The fix switches to `MapAsync`/`TapAsync`/`OnFailureAsync` and awaits the call.
 
 Details: [LARC016](LARC016.md)
+
+---
+
+## LARC017
+
+**`Error` is created and discarded** — Warning — Code fix: yes (no Fix-All)
+
+A statement that creates an `Error` and drops it, such as `Error.Validation.MissingField("name");`, usually a missing `return`. The fix prefixes the statement with `return`.
+
+Details: [LARC017](LARC017.md)
