@@ -378,11 +378,12 @@ public class MinimalApiResultMappingCodeFixProvider : CodeFixProvider
                 cancellationToken
             )
             .ConfigureAwait(false);
-        SemanticModel changedModel = (
-            await changed.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false)
-        )!;
 
-        if (ErrorCount(changedModel, cancellationToken) > ErrorCount(model, cancellationToken))
+        if (
+            !await RewriteValidation
+                .AddsNoErrorsAsync(document, changed, cancellationToken)
+                .ConfigureAwait(false)
+        )
         {
             return false;
         }
@@ -392,6 +393,9 @@ public class MinimalApiResultMappingCodeFixProvider : CodeFixProvider
             return true;
         }
 
+        SemanticModel changedModel = (
+            await changed.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false)
+        )!;
         SyntaxNode changedInvocation = (
             await changed.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false)
         )!
@@ -403,9 +407,4 @@ public class MinimalApiResultMappingCodeFixProvider : CodeFixProvider
                 .GetSymbolInfo(changedInvocation, cancellationToken)
                 .Symbol?.ToDisplayString();
     }
-
-    private static int ErrorCount(SemanticModel model, CancellationToken cancellationToken) =>
-        model
-            .GetDiagnostics(cancellationToken: cancellationToken)
-            .Count(d => d.Severity == DiagnosticSeverity.Error);
 }
