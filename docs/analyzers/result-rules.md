@@ -1,6 +1,6 @@
 # Result Rules
 
-Rules LARC001–LARC009 enforce safe usage of the Result pattern. Each section below summarizes the rule — follow the link for the full description, examples, suppression, and limitations.
+Rules LARC001–LARC009 and LARC016 enforce safe usage of the Result pattern. Each section below summarizes the rule — follow the link for the full description, examples, suppression, and limitations.
 
 ---
 
@@ -91,3 +91,13 @@ Details: [LARC008](LARC008.md)
 A `Map`/`MapAsync` pipeline step whose lambda returns a `Result`/`Result<T>`, producing `Result<Result<T>>`. The outer Result reports success even when the inner one failed. The fix renames the call to `Bind`/`BindAsync`.
 
 Details: [LARC009](LARC009.md)
+
+---
+
+## LARC016
+
+**Async delegate passed to a synchronous Result step** — Warning — Code fix: yes (no Fix-All)
+
+A `Map` whose lambda returns a Task, or a `Tap`/`OnFailure` whose delegate is `async` or returns a Task. Nothing awaits the work: `Map` yields `Result<Task<T>>`, and `Tap`/`OnFailure` run an `async void` or drop the Task. The fix switches to `MapAsync`/`TapAsync`/`OnFailureAsync` and awaits the call.
+
+Details: [LARC016](LARC016.md)

@@ -12,6 +12,7 @@
 | LARC007 | Usage       | Info     | ResultAggregator built with no Check/Ensure/When/CheckAll/WhenAll calls |
 | LARC008 | Usage       | Info     | Error accumulated via '+=' inside a loop — suggests Error.Aggregate(...) or ResultAggregator |
 | LARC009 | Usage       | Warning  | Map returns a nested Result — suggests Bind/BindAsync |
+| LARC016 | Usage       | Warning  | Async delegate passed to a synchronous Result step — suggests MapAsync/TapAsync/OnFailureAsync |
 | LARC020 | Usage       | Warning  | Implicit string → ValueObject conversion (renumbered from LARC010) |
 | LARC021 | Usage       | Warning  | Null ValueObject → string conversion (renumbered from LARC011) |
 | LARC022 | Usage       | Info     | ValueObject creation result discarded (renumbered from LARC012) |
